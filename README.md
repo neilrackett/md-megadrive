@@ -1,94 +1,103 @@
-# MD/Lynx
+# MD/MegaDrive
 
-<img src="desc/hero.webp" width="640" height="400" alt="MD/Lynx with menu open" />
+<img src="desc/hero.webp" width="640" height="400" alt="MD/MegaDrive with menu open" />
 
 Microfirmware for the [SidecarTridge Multi-device](https://sidecartridge.com) by [Neil Rackett](https://neilrackett.com/atarist)
 
 ## Introduction
 
-MD/Lynx turns your Atari ST into an Atari Lynx, powered by your SidecarTridge Multi-device!
+MD/MegaDrive turns your Atari ST into a Sega Mega Drive, powered by your SidecarTridge Multi-device!
 
-The Lynx and the ST both show 16 colours at once, so the Lynx palette goes straight to the ST shifter — nothing is quantised, and on an STE you get all 4,096 Lynx colours. The 160x102 Lynx screen is doubled to 320x204 with the top and bottom scanlines cropped, so it fills the ST display exactly.
+The whole console runs on the SidecarT: its 68000, its Z80, the VDP that draws the picture and the PSG that makes the sound. Your ST shows the result and does the listening, from the keyboard, a joystick or the mouse.
 
-Sound comes out of the STE's DMA chip at 25 kHz where the machine has it, and falls back to the YM2149 on a plain ST. It's detected at boot, there's nothing to set up.
+The Mega Drive and the ST choose their colours from the same 512, so every colour a game uses is one your ST can show exactly; the catch is that the Mega Drive puts up to 61 on screen at once and the ST only 16. So MD/MegaDrive picks the best 16 for every frame from what's actually being shown, and dithers between them for the rest. The choice is held steady from frame to frame, so the picture doesn't flicker as the game scrolls.
 
-Any cartridge image in `.lnx`, `.lyx`, `.o` or `.bin` format can be played using the Atari ST keyboard or a joystick, just drop them into the `/lynx` folder of your SD card and they'll appear on the menu. No Lynx BIOS ROM is needed. There's a growing library of homebrew titles at [AtariAge](https://atariage.com/software_list.php?SystemID=LYNX&currentPage=1&maxPages=1) to get you started; commercial titles you'll need to dump from your own cartridges, although you may be able to find ready made backups in the [Internet Archive](https://archive.org/details/atari-lynx-roms). (Games flagged as rotated, like Gauntlet — The Third Encounter, play upright rather than sideways.)
+The ST's screen is 320x200 and most Mega Drive games draw 320x224, so 12 lines are cropped from the top and the bottom; a game that's 256 pixels wide sits in the middle with a border either side.
 
-So there's something to play straight away, MD/Lynx comes with [Pong Wars](https://github.com/neilrackett/atarilynx-pongwars) built in, and copies it into `/lynx` whenever it isn't there already.
+Sound is the Mega Drive's PSG (an SN76489, a simple three-voice sound chip much like the ST's own), played on the ST's YM2149. The FM chip (the YM2612) isn't played, which is where most Mega Drive music lives, so you'll hear the PSG's parts: some of the tunes, the percussion and a good many of the sound effects.
 
-Ported from K. Wilkins' [Handy](https://sourceforge.net/projects/handy/), via xrip's [pico-lynx](https://github.com/xrip/pico-lynx), so a massive thank you to both of them for their fantastic work!
+Any cartridge image in `.bin`, `.md`, `.gen` or `.smd` format can be played, just drop them into the `/megadrive` folder of your SD card and they'll appear on the menu. They need to be 640 KB (5 Mbit) or smaller, which covers the original Sonic the Hedgehog and plenty of the early titles, but not 1 MB games like Sonic 2; larger files are left off the menu. No BIOS ROM is needed. You'll need to dump commercial titles from your own cartridges.
+
+Ported from bzhxx's [Gwenesis](https://github.com/bzhxx/gwenesis), via xrip's [pico-megadrive](https://github.com/xrip/pico-megadrive), so a massive thank you to both of them for their fantastic work!
 
 ## Controls
 
-The Lynx pad is four directions plus **A**, **B**, **Option 1**, **Option 2**
-and **Pause**. The ST cursor cluster and a joystick in port 1 both drive the
-d-pad, and the two fire buttons sit under the keys nearest the cursors.
+The Mega Drive pad is four directions plus **A**, **B**, **C** and **Start**. The cursor keys and a joystick in port 1 both drive the d-pad, the three buttons sit on Z, X and C in the same order as on the pad, and the keys around the cursors do the same jobs for anyone who'd rather keep one hand there.
 
 | Context | Key                                | Joystick                  | Action                        |
 | ------- | ---------------------------------- | ------------------------- | ----------------------------- |
 | Play    | ↑ ↓ ← →                            | Stick                     | D-pad                         |
-|         | Alternate / Space / Insert         | Fire / Right mouse button | Button A                      |
-|         | Control / Shift / Clr Home         | Left mouse button         | Button B                      |
-|         | F1 / F2                            |                           | Option 1 / Option 2           |
-|         | F3 or P                            |                           | Pause                         |
+|         | Z / Control / Insert               |                           | Button A                      |
+|         | X / Space / Alternate              | Fire / Right mouse button | Button B                      |
+|         | C / Shift / Clr Home               | Left mouse button         | Button C                      |
+|         | Return / Enter / P                 |                           | Start                         |
 |         | Esc                                |                           | Open the menu                 |
 | Menu    | ↑ ↓                                | Stick up / down           | Choose a cartridge or setting |
 |         | ← →                                | Stick left / right        | Change the selected setting   |
-|         | Return / Space / Insert / Clr Home | Fire                      | Select                        |
+|         | Return / Enter / Space / Insert    | Fire                      | Select                        |
 |         | Esc                                |                           | Close the menu                |
 
-Pause is on **F3** as well as **P**, because several titles want it held together with an Option button — screen flip for left-handed play being the familiar one — and F1/F2/F3 fall under one hand where F1+P doesn't.
+A joystick in port 1 is the d-pad, and its fire button is B, the one most games use most. The mouse's buttons add the others: the right one is wired to the joystick's fire, so it's B as well, and the left one is C. That leaves A and Start on the keyboard.
 
-A real ST joystick works in port 1, in both play and the menu — the stick is the d-pad and fire is Button A. The mouse's buttons are B and A, left to right: the right one is the joystick's fire, so it's Button A too, and the left one adds Button B. That still leaves Option 1, Option 2 and Pause on the keyboard.
+The menu is a box in the middle of the screen, laid out like a MiSTer's on-screen display with the title running up a bar down its left-hand side. With a cartridge running it sits over the game, which pauses until you close it. The ST has only sixteen colours and they belong to the game, so the menu borrows the game's own darkest and lightest rather than bringing its own, and the picture around it stays exactly as it was.
 
-The menu is a box in the middle of the screen, laid out like a MiSTer's on-screen display with the title running up a bar down its left-hand side; with a cartridge running it sits over the game, which carries on playing around it. The shifter has only sixteen colours and they belong to the game, so the menu borrows the game's own darkest and lightest rather than bringing its own, and the picture around it stays exactly as it was.
+The settings sit above the cartridge list:
 
-The settings sit above the cartridge list: **volume**, **size**, **speed**, a **timings** overlay, an **about** item (version, credits and the detected sound chip) and an **exit** item to quit back to GEM. On a TT, a **TT speaker** setting turns the TT's internal speaker on or off (off by default); it goes back to how TOS had it when you exit.
+- **Sound** turns the PSG on or off.
+- **Dither** is on by default; turn it off to see only the 16 colours chosen for each frame, with no patterns between them.
+- **Timings** puts the emulator's figures in the top-left corner: how long a frame takes to emulate, how many frames a second it runs, and how many of them your ST shows.
+- **Reset game** presses the console's reset button.
+- **About** shows the version, the credits and whether the cartridge is running as a PAL or an NTSC console.
+- **Exit to GEM** quits back to the desktop.
 
-**size** is `2X FULL` (the default), which fills the ST screen, or `1X CENTRED`, which shows the Lynx's 160x102 pixel-for-pixel in the middle of the screen with a border. 1x is smaller but exact — no doubling.
+On a TT, a **TT speaker** setting turns the TT's internal speaker on or off (off by default); it goes back to how TOS had it when you exit.
 
-**speed** is the one worth knowing about. The Lynx runs at 60 Hz and the ST's screen at 50, so `60HZ TRUE` emulates six frames for every five it shows — game speed and sound pitch stay right, at the cost of one repeated frame every tenth of a second. `50HZ SMOOTH` shows every frame instead, which is perfectly even but runs everything about 17% slow. Take your pick.
+Each cartridge runs as the console it asks for. One that will run on a European console gets a PAL Mega Drive at 50 Hz, the same rate as your ST's screen; an NTSC-only one runs at 60 Hz, at the speed it was written for.
 
-Loading a cartridge writes it into the SidecarT's flash, so it takes a couple of seconds; the screen holds on `LOADING` until it's done. A cartridge with a save EEPROM gets a `.eep` file alongside it on the microSD card.
+Loading a cartridge writes it into the SidecarT's flash, so it takes a few seconds; the screen holds on `LOADING` until it's done.
+
+## Speed
+
+It takes your ST most of a VBL to copy a whole screen, and the SidecarT can't draw the next one until it has, so on an ST or STE you'll see a new frame every other VBL: 25 frames a second. The game itself keeps running at full speed, as far as the SidecarT can manage, with the frames in between played but not shown, so sound and game speed stay right. Where the SidecarT can't keep up the game slows down rather than skipping, and **Timings** will tell you.
+
+This is a first release, and how fast each game runs on real hardware is what it's here to find out.
 
 ## Installation
 
-1. Download the latest `.uf2` and `.json` from the [releases page](https://github.com/neilrackett/md-lynx/releases).
+1. Download the latest `.uf2` and `.json` from the [releases page](https://github.com/neilrackett/md-megadrive/releases).
 2. Copy both files to the `/apps` folder of your SidecarT's microSD card.
-3. Copy your Lynx cartridge images into a `/lynx` folder on the same microSD card.
-4. On the Booster screen, press ESC for the app list and select MD/Lynx.
+3. Copy your Mega Drive cartridge images into a `/megadrive` folder on the same microSD card (MD/MegaDrive makes the folder the first time it runs, if it isn't there).
+4. On the Booster screen, press ESC for the app list and select MD/MegaDrive.
 5. To return to Booster, power on your ST while holding the SELECT button on your SidecarT.
 
 ## Hardware requirements
 
 - [SidecarTridge Multi-device](https://sidecartridge.com) (RP2040-based ROM cartridge emulator)
-- Atari ST, STE, MegaST, or MegaSTE (low or medium resolution — high-res falls back to GEM). An STE-class machine gets much better sound.
+- Atari ST, STE, MegaST, MegaSTE or TT, with a colour monitor (low or medium resolution; high res falls back to GEM)
 - A microSD card for your cartridge images
 - Raspberry Pi Debug Probe or Picoprobe for flashing/debugging (optional, for development)
 
 ## How it works
 
-The RP2040 runs the whole Lynx on Core 0, with Mikey drawing 2x-scaled pixels straight into the framebuffer; the m68k blits that to the ST screen every VBL. Cartridge images are far too big for RAM, so the one you pick is programmed into the RP2040's flash and read in place. Input, sound and the palette ride the cartridge bus in both directions.
+The RP2040 runs the whole Mega Drive on Core 0, at 400 MHz, a line at a time, as the real console does. As the VDP finishes each of the 200 lines the ST shows, MD/MegaDrive maps its colours onto the frame's 16, dithers them and converts the line to the ST's four bitplanes straight into the cartridge framebuffer. The m68k copies that to the ST screen, flips to it and tells the SidecarT it's done, and only then is the next frame drawn, so the ST never shows half of one. Cartridge images are far too big for RAM, so the one you pick is programmed into the RP2040's flash and read in place. Input, sound and the palette ride the cartridge bus in both directions.
 
 ```
-IKBD keys + joystick       ──$FB82xx──►  demux → Lynx pad
-Sound chip report (_SND)   ──$FB86xx──►  picks STE DMA or YM2149
-                                         Core 1: chunky → ST planar (c2p)
-Screen: blit + page flip   ◄──$FA8300──  Mikey, 2x-scaled to 320x204
-Palette: 16 shifter words  ◄──$FA4040──  Lynx palette, 1:1
-Sound: DMA refill or YM    ◄──$FA4100──  Lynx audio, resampled per VBL
+IKBD keys + joystick       ──$FB82xx──►  demux → Mega Drive pad
+Frame copied, page flipped ──$FB84xx──►  the next frame may be drawn
+Machine report (TT?), VBL  ──$FB86xx──►  TT speaker setting
+Screen: copy + page flip   ◄──$FA8300──  VDP lines → 16 colours + dither + c2p
+Palette: 16 shifter words  ◄──$FA4040──  chosen for each frame
+Sound: YM2149 registers    ◄──$FA4100──  PSG, rescaled for the YM
 ```
 
-MD/Lynx runs almost entirely on the SidecarT, with the ST providing the screen, keyboard and sound.
+MD/MegaDrive runs almost entirely on the SidecarT, with the ST providing the screen, keyboard and sound.
 
 ## Building
 
-Clone with `--recursive`, or run `git submodule update --init --recursive`
-before the first build — the Xpad ABI comes from `lib/xpad` and both halves of
-the build need it.
+Clone with `--recursive`, or run `git submodule update --init --recursive` before the first build.
 
 ```bash
-# Production build (pico_w) — uses uuid.txt / APP_UUID_KEY
+# Production build (pico_w), UUID from uuid.txt
 make build
 
 # Debug build (bumps the patch version)
@@ -98,24 +107,27 @@ make debug
 make uart
 ```
 
-RAM is the binding constraint here — the emulated Lynx's own 64K has to share the RP2040's 192K with the framebuffer path — so check the `__bss_end__` .. `__StackLimit` window in `rp/build-*/rp.elf.map` after anything that adds state. `AGENTS.md` has the full architecture notes.
+Flash and RAM are both nearly full; `AGENTS.md` has the budgets and the architecture notes.
 
 ### Running it on your computer
 
-You can also run MD/Lynx on your Mac or Linux PC, no SidecarT required, using [EmuMD](https://github.com/neilrackett/emumd) in the `emu/emumd` submodule. It builds the firmware for your computer and runs it in a version of [Hatari](https://www.hatari-emu.org) with a Multi-device on its cartridge port, with a folder standing in for the microSD card. You'll need the tools in [EmuMD's README](https://github.com/neilrackett/emumd#getting-started), and your cartridge images in `emu/sd/lynx`, then:
+You can also run MD/MegaDrive on your Mac or Linux PC, no SidecarT required, using [EmuMD](https://github.com/neilrackett/emumd) in the `emu/emumd` submodule. It builds the firmware for your computer and runs it in a version of [Hatari](https://www.hatari-emu.org) with a Multi-device on its cartridge port, with a folder standing in for the microSD card. You'll need the tools in [EmuMD's README](https://github.com/neilrackett/emumd#getting-started), and your cartridge images in `emu/sd/megadrive`, then:
 
 ```bash
 emu/emumd/tools/mdfw hatari            # once: builds EmuMD's Hatari, downloads EmuTOS
-make emu                               # builds and runs MD/Lynx in Hatari
-make emu RECORD=lynx.avi               # records picture and sound until you quit
+make emu                               # builds and runs MD/MegaDrive in Hatari
+make emu RECORD=megadrive.avi          # records picture and sound until you quit
+make emu-tt                            # the same on a TT
 ```
 
-EmuMD boots EmuTOS unless you give it another TOS image with `TOS=/path/to/tos.img`. Add `-V` to `emu/emumd/tools/mdfw run` to see the firmware's debug output. It's great for testing the menu, the cartridge loader and the code that talks to the ST, but the emulated Multi-device has all the speed and memory it wants, so frame rate, timing and running out of RAM still need real hardware.
+EmuMD boots EmuTOS unless you give it another TOS image with `TOS=/path/to/tos.img`. A TT needs EmuTOS's 512k image, which `make emu-tt` downloads the first time; `RECORD=` and `TOS=` work with it too.
+
+Add `-V` to `emu/emumd/tools/mdfw run` to see the firmware's debug output. It's great for testing the menu, the cartridge loader and the code that talks to the ST, but the emulated Multi-device has all the speed and memory it wants, so frame rate, timing and running out of memory still need real hardware.
 
 For more on coding for the SidecarT, [the docs are here](https://docs.sidecartridge.com/sidecartridge-multidevice/programming/).
 
 ## License
 
-Source code is licensed under the GNU General Public License v3.0. See [LICENSE](LICENSE) for the full text. The vendored emulator core (`rp/src/lynx/`) retains its original zlib licence, and the files altered for this port are marked as such, as that licence requires. [Xpad](https://github.com/neilrackett/atarist-xpad), included as the `lib/xpad` submodule, is BSD-2-Clause.
+Source code is licensed under the GNU General Public License v3.0. See [LICENSE](LICENSE) for the full text. The emulator core in `rp/src/gwenesis/` comes from Gwenesis and pico-megadrive, also GPL-3.0, with the files altered for this port marked as such. Its 68000 core is Karl Stenerud's [Musashi](https://github.com/kstenerud/Musashi) (version 3.3) and its Z80 core is Marat Fayzullin's, and both of those are free for non-commercial use only. [Xpad](https://github.com/neilrackett/atarist-xpad), included as the `lib/xpad` submodule, is BSD-2-Clause.
 
-Apart from Pong Wars, also GPL-3.0, no cartridge images are included or distributed with this project. Atari and Lynx are trademarks of their respective owners.
+No cartridge images are included or distributed with this project. Sega, Mega Drive and Genesis are trademarks of Sega Corporation.

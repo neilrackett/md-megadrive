@@ -179,8 +179,9 @@ static uint32_t s_dither = 1;
 static uint32_t s_show_perf;
 static uint32_t s_tt_speaker;
 
-static uint8_t s_key_pad; /* MD_* held on the keyboard */
-static uint8_t s_pad;     /* what the game sees this frame */
+static uint8_t s_key_pad;   /* MD_* held on the keyboard */
+static uint8_t s_key_latch; /* pressed since the last frame, even if let go */
+static uint8_t s_pad;       /* what the game sees this frame */
 
 /* Performance, sampled over one-second windows. */
 static uint32_t s_perf_emu_us, s_perf_run_x10, s_perf_show_x10;
@@ -451,6 +452,7 @@ static void load_game(int index) {
   s_about_active = false;
   s_menu_left_us = time_us_32();
   s_key_pad = 0;
+  s_key_latch = 0;
   DPRINTF("Loaded %s (%u bytes, %s)\n", g->name, (unsigned)g->size,
           s_pal ? "PAL" : "NTSC");
 }
@@ -549,6 +551,7 @@ static void close_menu(void) {
   s_about_active = false;
   s_menu_left_us = time_us_32();
   s_key_pad = 0;
+  s_key_latch = 0;
   s_due = time_us_32(); /* the pause is not time to catch up on */
 }
 
@@ -847,8 +850,12 @@ void megadrive_handle_key(const ikbd_key_event_t *k) {
   }
   const uint8_t bit = key_to_button(sc);
   if (!bit) return;
-  if (press) s_key_pad |= bit;
-  else s_key_pad &= (uint8_t)~bit;
+  if (press) {
+    s_key_pad |= bit;
+    s_key_latch |= bit; /* a tap between two frames still counts */
+  } else {
+    s_key_pad &= (uint8_t)~bit;
+  }
 }
 
 #define MENU_NAV (MD_UP | MD_DOWN | MD_LEFT | MD_RIGHT | MD_A | MD_B | MD_START)
@@ -1001,7 +1008,8 @@ static void play(void) {
   if (early > 0 && (!free || early > (int32_t)s_frame_us)) return;
 
   if (now - s_menu_left_us < PAD_HOLDOFF_US) s_pad = 0;
-  else s_pad = (uint8_t)(s_key_pad | pad_state());
+  else s_pad = (uint8_t)(s_key_pad | s_key_latch | pad_state());
+  s_key_latch = 0;
 
   const uint32_t t0 = time_us_32();
   run_frame(free);

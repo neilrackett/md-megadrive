@@ -24,8 +24,9 @@
 ;   4. Leave for GEM when the RP posts CMD_BOOT_GEM.
 ;
 ; Until the acknowledgement the framebuffer is the ST's: the RP does not
-; touch it (rp/src/fb.c). A frame takes ~18 ms to copy on a plain ST, so
-; the ST shows at most one new frame every other VBL, 25 a second.
+; touch it (rp/src/fb.c). A frame takes ~18 ms to copy on a plain ST,
+; which leaves the RP too little of the VBL to draw the next one, so the
+; ST shows a new frame every other VBL, 25 a second.
 ;
 ; IRQ ownership: TOS's HBL ($68), Timer-A/B/C/D ($134/$120/$114/$110)
 ; handlers are stubbed to single-rte dummies and the MFP sources are

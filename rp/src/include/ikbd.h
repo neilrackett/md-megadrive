@@ -5,7 +5,7 @@
  * File: ikbd.h
  * Description: IKBD keyboard + joystick ingest + demux.
  *
- * The m68k Timer-B IKBD handler (target/atarist/src/userfw.s) reads
+ * The m68k's ACIA interrupt handler (target/atarist/src/userfw.s) reads
  * the keyboard ACIA at $FFFFFC00/02 and forwards every received byte
  * to the RP via a single cart-bus read at IKBD_WINDOW_BASE + byte in
  * the ROM3 region ($FB8200..$FB82FF, md-devops single-byte ABI).

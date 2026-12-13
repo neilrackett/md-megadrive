@@ -142,9 +142,9 @@
  *     movem.l (a6)+, d0-d7/a1-a4        ; read 48 bytes
  *     movem.l d0-d7/a1-a4, -(a5)        ; predec store, reverse-order
  *
- * pair per iteration (A0 and A7 omitted from the list: A0 is the
- * dedicated Timer-B audio buffer pointer, A7 keeps the supervisor
- * SP valid so IRQs may fire during the macro). The predec store
+ * pair per iteration (A0 and A7 omitted from the list: A0 is left
+ * free for the caller, A7 keeps the supervisor SP valid so IRQs may
+ * fire during the macro). The predec store
  * mode is 4 cycles per iter faster than `d16(a5)` displacement mode
  * (8+8n vs 12+8n on 68000), but it writes each 12-longword group in
  * REVERSE memory order relative to the source -- chunks land in the
@@ -176,21 +176,14 @@
  * Chunks DO NOT align with scanlines (LCM(48, 160) = 480), so this
  * is not a simple row reversal -- each m68k chunk covers exactly
  * scanline (112 pixels at 4 bpp) and may span row boundaries. The
- * RP-side c2p (rp/src/fb_chunked_asm.S + fb_chunked.c) is responsible
- * for emitting the reversed layout. The simplest implementation is
- * to keep c2p's natural row-major output going to a 32 KB scratch
- * buffer in RP RAM, then do a chunk-reversed memcpy from scratch to
- * the cart FB once both cores finish (~120 us / frame, well under
- * fb_render_frame's main-loop budget). Per-byte address arithmetic
- * inside the c2p hot path is also possible but more invasive.
+ * RP side writes each converted row straight into its chunks
+ * (md_draw_put_row() in md_draw.c): a 160-byte row splits into at
+ * most five pieces, each copied to its reversed chunk.
  *
- * Cost / benefit:
- *   - m68k saves ~4 cyc/iter * 571 iters = ~2284 cyc / VBL (~285 us)
- *   - m68k boot adds one `lea (FB_CHUNK_COVERED)(a5), a5` per VBL (~12 cyc)
- *   - RP adds ~120 us / frame for the scratch->cart-FB reverse memcpy
- *   - Net: ~285 us VBL slack reclaimed on the m68k side
+ * The m68k saves ~4 cycles per iteration this way, ~2.7K cycles a
+ * copy, for one `lea` to find the end of the page.
  */
-#define CART_FB_CHUNK_BYTES           48   /* size of one m68k MOVEM-burst group (12 longwords; A0 and A7 omitted -- A0 is the dedicated Timer-B audio pointer, A7 is the SP) */
+#define CART_FB_CHUNK_BYTES           48   /* size of one m68k MOVEM-burst group (12 longwords; A0 and A7 omitted -- A0 is free for the caller, A7 is the SP) */
 #define CART_FB_BLIT_LINES            200  /* must match FB_COPY_LINES in target/atarist/src/userfw.s */
 #define CART_FB_BLIT_BYTES            (CART_FB_BLIT_LINES * 160)  /* total bytes the m68k blits per VBL (160 = ST 4bpp scanline) */
 #define CART_FB_CHUNK_COUNT           (CART_FB_BLIT_BYTES / CART_FB_CHUNK_BYTES)  /* iterations of the unrolled MOVEM-pair */
@@ -203,7 +196,7 @@
  * into its hidden screen page, flips to it, and acknowledges with one
  * read at FRAME_ACK_WINDOW + (counter & 0xFF) -- after which the RP may
  * write the framebuffer again. Until then it must not: the ST could be
- * in the middle of copying it. See fb_frame_free() in fb.c and
+ * in the middle of copying it. See fb_frame_acquire() in fb.c and
  * FRAMEACK_WINDOW_BASE in userfw.s. */
 #define CART_FRAME_ACK_WINDOW         0x8400u /* $FB8400, low 16 bits */
 

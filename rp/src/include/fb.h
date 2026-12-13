@@ -11,7 +11,7 @@
  *
  *   if (fb_frame_acquire()) {   // the ST is not reading it
  *     ... draw ...
- *     fb_frame_publish();       // the ST copies it at its next VBL
+ *     fb_frame_publish(palette); // the ST copies it at its next VBL
  *   }
  *
  * From the publish until the m68k acknowledges its copy the framebuffer
