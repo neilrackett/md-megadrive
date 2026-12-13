@@ -22,7 +22,9 @@ debug:
 	@echo "Using APP_UUID_KEY: $(APP_UUID_KEY_RESOLVED)"
 	./build.sh pico_w debug "$(APP_UUID_KEY_RESOLVED)"
 
-## make emu: run it in Hatari on this computer (emu/emu.mk)
+## make emu: build MD/MegaDrive for this computer and run it in Hatari with
+## EmuMD (an STE); make emu-tt: the same as a TT. TOS=, RECORD=. They live in
+## emu/emu.mk, which CI does not build, so changing them is not a release.
 include emu/emu.mk
 
 ## Tag this version
