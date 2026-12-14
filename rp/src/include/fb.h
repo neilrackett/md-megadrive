@@ -14,14 +14,15 @@
  *     fb_frame_publish(palette); // the ST copies it at its next VBL
  *   }
  *
- * In 256 colours (a TT or a Falcon, fb_display_mode()) a frame is bigger
- * than the framebuffer and streams through it a row at a time:
+ * In 256 colours (a TT or a Falcon, fb_display_mode()) and in overscan
+ * (an ST with its top border open) a frame is bigger than the framebuffer
+ * and streams through it a row at a time:
  *
  *   if (fb_frame_acquire()) {
- *     fb_stream_begin(rows);
- *     for each row: p = fb_stream_row(r); ... write 240 bytes ...;
+ *     fb_stream_begin(rows, format);
+ *     for each row: p = fb_stream_row(r); ... write the row ...;
  *                   fb_stream_row_done(r);
- *     fb_stream_end(colours);
+ *     fb_stream_end(colours);   // or fb_stream_end16(palette)
  *   }
  *
  * From the publish (or the stream's start) until the m68k acknowledges
@@ -54,11 +55,12 @@ bool fb_frame_acquire(void);
  * when the new frame is shown). */
 void fb_frame_publish(const uint16_t palette[16]);
 
-/* Start streaming a frame of `rows` rows in six planes
- * (cart_shared.h, "256 colours"). Call once fb_frame_acquire() is true. */
-void fb_stream_begin(int rows);
+/* Start streaming a frame of `rows` rows: CART_FORMAT_PLANES6, six
+ * planes (cart_shared.h, "256 colours"), or CART_FORMAT_ROWS4, 16-colour
+ * rows ("Overscan"). Call once fb_frame_acquire() is true. */
+void fb_stream_begin(int rows, unsigned format);
 
-/* Where row `row` (0, 1, 2, ... in order) goes: CART_PLANES6_ROW_BYTES
+/* Where row `row` (0, 1, 2, ... in order) goes: a row of the format's
  * bytes in the framebuffer, free once the m68k has copied the row the
  * slot held before -- this waits for that. NULL when the frame has been
  * given up (the m68k turned it away, or stopped taking rows): write
@@ -71,6 +73,9 @@ void fb_stream_row_done(int row);
 /* The last row is written: publish the frame's colours, as 9-bit
  * r << 6 | g << 3 | b, one per pen, and let the m68k finish. */
 void fb_stream_end(const uint16_t rgb[64]);
+
+/* The same for a CART_FORMAT_ROWS4 frame: its 16 ST palette words. */
+void fb_stream_end16(const uint16_t palette[16]);
 
 /* Time fb_stream_row() has spent waiting for the m68k, since boot. */
 uint32_t fb_stream_wait_us(void);
@@ -87,17 +92,19 @@ void fb_pump_rom3(void);
 /* What the m68k reported about the machine. Zero until its first
  * report. */
 uint8_t fb_machine_caps(void);
-#define FB_CAPS_TT 0x02u     /* a TT */
-#define FB_CAPS_FALCON 0x04u /* a Falcon */
-#define FB_CAPS_256 0x20u    /* 256 colours are possible here */
+#define FB_CAPS_TT 0x02u       /* a TT */
+#define FB_CAPS_FALCON 0x04u   /* a Falcon */
+#define FB_CAPS_256 0x40u      /* 256 colours are possible here */
+#define FB_CAPS_OVERSCAN 0x80u /* the top border can be opened here */
 
-/* The screen the m68k has now (the report's bits 3-4): how a frame must
+/* The screen the m68k has now (the report's bits 3-5): how a frame must
  * be drawn. */
 uint8_t fb_display_mode(void);
 #define FB_MODE_16 0u         /* ST Low, 16 colours: fb_frame_publish() */
 #define FB_MODE_TT 1u         /* TT Low, 224 rows, TT colours */
 #define FB_MODE_FALCON_VGA 2u /* 320x240 on VGA, 224 rows, Falcon colours */
 #define FB_MODE_FALCON_RGB 3u /* 320x200 on RGB or a TV, 200 rows */
+#define FB_MODE_OVERSCAN 4u   /* ST Low, top border open, 224 rows of 16 colours */
 
 #ifdef __cplusplus
 }

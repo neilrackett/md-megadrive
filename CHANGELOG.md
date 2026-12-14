@@ -2,7 +2,8 @@
 
 ## v0.2.0 (2026-12-14)
 
-256 colours on a TT or a Falcon, and the Falcon supported.
+256 colours on a TT or a Falcon, the Falcon supported, and overscan on an
+ST or an STE.
 
 - On a TT or a Falcon the game is shown in 256 colours by default: TT Low,
   or the Falcon's 8-plane mode. Every colour the console has on screen gets
@@ -20,6 +21,12 @@
 - In 16 colours the sprites count four times over when the frame's
   colours are chosen, so the characters keep theirs (Sonic his blue and
   red shoes) at some cost to the scenery.
+- A new **OVERSCAN** setting, on an ST, STE, MegaST or MegaSTE with 1 MB
+  or more: **TOP** opens the top border, for 228 lines, so all 224 of a
+  game's are shown in 16 colours. Timer A switches the screen to 60 Hz and
+  back each frame, timed by the hardware rather than by counting cycles; a
+  frame it is too late for keeps its top border. It's off by default until
+  it's been tried on real hardware, and 25 frames a second is its best.
 - The Falcon: its screen mode is set through TOS and put back on exit, and
   the About page says when it is one.
 - The menu, the loading screen and the timings overlay are drawn onto each

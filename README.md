@@ -14,7 +14,7 @@ The Mega Drive and the ST choose their colours from the same 512, so every colou
 
 A TT or a Falcon has no such problem: its 256-colour screen has room for every colour the Mega Drive can show at once, so there the picture is exactly what the console would draw, with no dithering at all.
 
-The ST's screen is 320x200 and most Mega Drive games draw 320x224, so 12 lines are cropped from the top and the bottom; a game that's 256 pixels wide sits in the middle with a border either side. In 256 colours a TT, or a Falcon on a VGA monitor, shows all 224 lines.
+The ST's screen is 320x200 and most Mega Drive games draw 320x224, so 12 lines are cropped from the top and the bottom; a game that's 256 pixels wide sits in the middle with a border either side. In 256 colours a TT, or a Falcon on a VGA monitor, shows all 224 lines, and so can an ST or STE with 1 MB or more, by opening the top border (see **Overscan** below).
 
 Sound is the Mega Drive's PSG (an SN76489, a simple three-voice sound chip much like the ST's own), played on the ST's YM2149. The FM chip (the YM2612) isn't played, which is where most Mega Drive music lives, so you'll hear the PSG's parts: some of the tunes, the percussion and a good many of the sound effects.
 
@@ -52,7 +52,11 @@ The settings sit above the cartridge list:
 - **About** shows the version, the credits and whether the cartridge is running as a PAL or an NTSC console.
 - **Exit to GEM** quits back to the desktop.
 
-On a TT or a Falcon, **Colours** chooses between 256, the default, and the ST's 16, which you might want for speed; the screen changes as soon as you pick. On a TT, a **TT speaker** setting turns the TT's internal speaker on or off (off by default); it goes back to how TOS had it when you exit.
+On a TT or a Falcon, **Colours** chooses between 256, the default, and the ST's 16, which you might want for speed; the screen changes as soon as you pick.
+
+On an ST, STE, MegaST or MegaSTE with 1 MB or more, **Overscan** set to **Top** opens the top border, so the picture starts 29 lines higher and the screen has room for all 224 of a game's lines. It's off by default, as it's still being tried out on real hardware: if your monitor can't show that far up, or the picture ever jumps for a frame, turn it off again. The screen goes back to how TOS had it when you exit.
+
+On a TT, a **TT speaker** setting turns the TT's internal speaker on or off (off by default); it goes back to how TOS had it when you exit.
 
 Each cartridge runs as the console it asks for. One that will run on a European console gets a PAL Mega Drive at 50 Hz, the same rate as your ST's screen; an NTSC-only one runs at 60 Hz, at the speed it was written for.
 
@@ -63,6 +67,8 @@ Loading a cartridge writes it into the SidecarT's flash, so it takes a few secon
 It takes your ST most of a VBL to copy a whole screen, and the SidecarT can't draw the next one until it has, so on an ST or STE you'll see a new frame every other VBL: 25 frames a second. The game itself keeps running at full speed, as far as the SidecarT can manage, with the frames in between played but not shown, so sound and game speed stay right. Where the SidecarT can't keep up the game slows down rather than skipping, and **Timings** will tell you.
 
 A 256-colour frame has more to copy, six bitplanes rather than four and up to 224 lines, but a TT or a Falcon copies each line as soon as the SidecarT has drawn it rather than waiting for the whole frame, so how many frames a second it shows is for the hardware to tell us.
+
+An overscan frame is 224 lines too, which takes an ST a little longer than a VBL to copy, so it shows 25 frames a second at best. It's copied a line at a time as well, while the SidecarT draws the rest, so on real hardware it should be no slower than a 200-line one.
 
 This is a first release, and how fast each game runs on real hardware is what it's here to find out.
 
@@ -85,18 +91,20 @@ This is a first release, and how fast each game runs on real hardware is what it
 
 The RP2040 runs the whole Mega Drive on Core 0, at 400 MHz, a line at a time, as the real console does. As the VDP finishes each of the 200 lines the ST shows, MD/MegaDrive maps its colours onto the frame's 16 and converts the line to the ST's four bitplanes straight into the cartridge framebuffer. The m68k copies that to the ST screen, flips to it and tells the SidecarT it's done, and only then is the next frame drawn, so the ST never shows half of one. Cartridge images are far too big for RAM, so the one you pick is programmed into the RP2040's flash and read in place. Input, sound and the palette ride the cartridge bus in both directions.
 
-In 256 colours each colour the console uses gets a pen of its own, 64 at most, which takes six bitplanes rather than the screen's eight, so that's all that crosses the cartridge bus. A 224-line frame of those is bigger than the framebuffer, so the framebuffer becomes a ring of lines: the SidecarT writes each line as the VDP draws it, the TT or Falcon copies lines out as soon as they arrive, and tells the SidecarT which it's taken so their places can be used again.
+In 256 colours each colour the console uses gets a pen of its own, 64 at most, which takes six bitplanes rather than the screen's eight, so that's all that crosses the cartridge bus. A 224-line frame of those is bigger than the framebuffer, so the framebuffer becomes a ring of lines: the SidecarT writes each line as the VDP draws it, the TT or Falcon copies lines out as soon as they arrive, and tells the SidecarT which it's taken so their places can be used again. An overscan frame, 224 lines of 16 colours, goes the same way.
+
+Overscan opens the top border the way demos do: the ST's video chip decides where the picture starts by checking the screen's refresh rate early in the frame, and a 60 Hz screen starts 29 lines sooner than a 50 Hz one. So each frame a timer, started at the VBL, switches the screen to 60 Hz just before that check and back to 50 Hz as soon as the first line has gone, giving 228 lines in a 50 Hz frame. Nothing is timed by counting CPU cycles, so it works the same at any CPU speed, and a frame the timer is too late for is simply shown with its top border.
 
 ```
 IKBD keys + joystick       ──$FB82xx──►  demux → Mega Drive pad
 Frame copied, page flipped ──$FB84xx──►  the next frame may be drawn
 Machine report, VBL        ──$FB86xx──►  TT? Falcon? which screen?
-Lines copied (256 colours) ──$FB8Cxx──►  their places in the ring are free
+Lines copied (in a ring)   ──$FB8Cxx──►  their places in the ring are free
 Screen: copy + page flip   ◄──$FA8300──  VDP lines → 16 colours + c2p
                                          (or 64 pens in six planes)
 Palette: 16 shifter words  ◄──$FA4040──  chosen for each frame
          or 64 TT/Falcon   ◄──$FA4300──  one for each colour used
-Settings: speaker, colours ◄──$FA4010──  from the menu
+Menu settings              ◄──$FA4010──  speaker, colours, overscan
 Sound: YM2149 registers    ◄──$FA4100──  PSG, rescaled for the YM
 ```
 

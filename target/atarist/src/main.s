@@ -39,10 +39,11 @@ ROM4_ADDR			equ $FA0000
 ;   $FA4008  RANDOM_TOKEN_SEED_ADDR	4 B  (legacy; as above)
 ;   $FA400C  FB_FRAME_COUNTER_ADDR	4 B
 ;   $FA4010  SHARED_VARIABLES		240 B (60 x 4-byte slots. Slots 0..2 hold
-;					      the TT speaker and COLOURS
-;					      settings and the frame's
-;					      format (userfw.s SPEAKER_ADDR,
-;					      COLOURS_ADDR, FRAME_FORMAT_ADDR,
+;					      the TT speaker, COLOURS and
+;					      OVERSCAN settings and the
+;					      frame's format (userfw.s
+;					      SPEAKER_ADDR, COLOURS_ADDR,
+;					      OVERSCAN_ADDR, FRAME_FORMAT_ADDR,
 ;					      ROWS_READY_ADDR) and slots
 ;					      12..19 PALETTE_ADDR below; the
 ;					      other 49 slots are app-free.)
@@ -53,7 +54,8 @@ ROM4_ADDR			equ $FA0000
 ;   $FA4300    PAL8_ADDR		256 B (256 colours: a frame's 64)
 ;   $FA4500  APP_FREE_ADDR	      15872 B (~15.5 KB arena, ends at FRAMEBUFFER)
 ;   $FA8300  FRAMEBUFFER_ADDR	      32000 B (320x200 4bpp, flush at top; in
-;					      256 colours a ring of 133 rows)
+;					      256 colours a ring of 133 rows,
+;					      in overscan of 200)
 ;   $FAFFFF  end of region
 
 CARTRIDGE_CODE_SIZE	equ $4000	; 16 KB max for cartridge header + code + fbdrv

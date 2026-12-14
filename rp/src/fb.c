@@ -27,7 +27,7 @@
  * userfw.s). Its arrival is also the VBL tick. */
 #define FB_CAPS_HIBYTE 0x8600u
 #define FB_CAPS_MODE_SHIFT 3
-#define FB_CAPS_MODE_MASK 0x18u
+#define FB_CAPS_MODE_MASK 0x38u
 
 /* How long a published frame may go unacknowledged before the RP takes
  * the framebuffer back anyway. The ST acknowledges within two VBLs of a
@@ -37,7 +37,7 @@
  * desktop. */
 #define FB_ACK_TIMEOUT_US 100000u
 
-/* How long a 6-plane row may wait for its slot before the frame is given
+/* How long a streamed row may wait for its slot before the frame is given
  * up. The m68k copies the frame's rows as they come, so this too is only
  * for an m68k that has stopped. */
 #define FB_ROW_TIMEOUT_US 100000u
@@ -53,9 +53,11 @@ static volatile uint32_t s_acked;
 static volatile uint32_t s_vbls;
 static volatile uint8_t s_caps;
 
-/* The 6-plane frame being streamed. */
+/* The frame being streamed. */
 static volatile uint8_t s_rows_taken; /* rows the m68k has copied */
 static int s_stream_rows;
+static int s_ring_rows;  /* rows the framebuffer holds in this format */
+static int s_row_bytes;
 static bool s_stream_ok; /* rows are still wanted */
 static uint8_t s_stream_mode;
 static uint32_t s_stream_wait_us; /* waiting for slots, since boot */
@@ -119,15 +121,22 @@ void fb_frame_publish(const uint16_t palette[16]) {
   bump_counter();
 }
 
-/* --- 256 colours: a frame in six planes, through the ring --------------
- * See "256 colours" in cart_shared.h. */
+/* --- A frame through the ring, a row at a time ------------------------
+ * See "256 colours" and "Overscan" in cart_shared.h. */
 
-void fb_stream_begin(int rows) {
+void fb_stream_begin(int rows, unsigned format) {
   s_stream_rows = rows;
   s_stream_ok = true;
   s_stream_mode = fb_display_mode();
   s_rows_taken = 0;
-  *s_format = CART_FORMAT_PLANES6;
+  if (format == CART_FORMAT_ROWS4) {
+    s_ring_rows = CART_RING4_ROWS;
+    s_row_bytes = CART_ROWS4_ROW_BYTES;
+  } else {
+    s_ring_rows = CART_RING_ROWS;
+    s_row_bytes = CART_PLANES6_ROW_BYTES;
+  }
+  *s_format = (uint16_t)format;
   *s_ready = 0;
   bump_counter();
 }
@@ -137,18 +146,17 @@ uint8_t *fb_stream_row(int row) {
   /* Keep the ring drained, and the count of rows taken fresh. */
   if ((row & 31) == 0) fb_pump_rom3();
   const uint32_t t0 = time_us_32();
-  while (s_pending && row - (int)s_rows_taken >= CART_RING_ROWS &&
+  while (s_pending && row - (int)s_rows_taken >= s_ring_rows &&
          time_us_32() - t0 < FB_ROW_TIMEOUT_US)
     fb_pump_rom3();
   s_stream_wait_us += time_us_32() - t0;
-  /* Acknowledged already: the m68k turned the frame away (it is in the
-   * other mode) and the framebuffer is ours again. */
-  if (!s_pending || row - (int)s_rows_taken >= CART_RING_ROWS) {
+  /* Acknowledged already: the m68k turned the frame away (it is in
+   * another mode) and the framebuffer is ours again. */
+  if (!s_pending || row - (int)s_rows_taken >= s_ring_rows) {
     s_stream_ok = false;
     return NULL;
   }
-  return cart() + CART_FRAMEBUFFER_OFFSET +
-         (uint32_t)(row % CART_RING_ROWS) * CART_PLANES6_ROW_BYTES;
+  return cart() + CART_FRAMEBUFFER_OFFSET + (uint32_t)(row % s_ring_rows) * (uint32_t)s_row_bytes;
 }
 
 void fb_stream_row_done(int row) {
@@ -178,6 +186,15 @@ void fb_stream_end(const uint16_t rgb[CART_PAL8_ENTRIES]) {
   *s_ready = (uint16_t)s_stream_rows;
   s_stream_ok = false;
   /* The m68k has the rest to copy yet; time it from here. */
+  s_publish_us = time_us_32();
+}
+
+void fb_stream_end16(const uint16_t palette[16]) {
+  if (!s_stream_ok) return;
+  for (int i = 0; i < 16; i++) s_palette[i] = palette[i];
+  __sync_synchronize();
+  *s_ready = (uint16_t)s_stream_rows;
+  s_stream_ok = false;
   s_publish_us = time_us_32();
 }
 

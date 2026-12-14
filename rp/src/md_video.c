@@ -27,7 +27,7 @@ extern void md_c2p(uint16_t *dst, const uint8_t *src, const uint8_t *src_end);
 #define NO_COLOUR 0xFFFFu
 
 /* Rows of a frame: ST Low's 200, or 224 in 256 colours (but for a Falcon
- * on RGB or a TV, whose 8-plane screen is 320x200 too). */
+ * on RGB or a TV, whose 8-plane screen is 320x200 too) and in overscan. */
 #define ROWS_ST 200
 #define ROWS_TALL 224
 
@@ -99,6 +99,7 @@ static uint8_t s_pen8[64]; /* pen of each CRAM index */
 
 /* The frame begun. */
 static bool s_eight;                /* six planes, streamed (fb.h) */
+static bool s_tall16;               /* 16 colours, streamed: overscan */
 static bool s_blank;                /* no picture: md_video_blank_begin() */
 static const uint16_t *s_blank_pal; /* its 16 ST palette words */
 static int s_rows;                  /* rows in it */
@@ -503,9 +504,15 @@ void md_video_overlay_pens(uint8_t *bg, uint8_t *ink) {
 /* The format the m68k's screen wants, and so the frame's rows. */
 static void frame_mode(void) {
   const uint8_t mode = fb_display_mode();
-  s_eight = mode != FB_MODE_16;
-  s_rows = (s_eight && mode != FB_MODE_FALCON_RGB) ? ROWS_TALL : ROWS_ST;
+  s_tall16 = mode == FB_MODE_OVERSCAN;
+  s_eight = mode != FB_MODE_16 && !s_tall16;
+  s_rows = ((s_eight && mode != FB_MODE_FALCON_RGB) || s_tall16) ? ROWS_TALL : ROWS_ST;
   s_yoff = (s_rows - MD_FB_H) / 2;
+}
+
+static void stream_begin(void) {
+  if (s_eight) fb_stream_begin(s_rows, CART_FORMAT_PLANES6);
+  else if (s_tall16) fb_stream_begin(s_rows, CART_FORMAT_ROWS4);
 }
 
 int md_video_frame_begin(int active_lines, int width) {
@@ -529,7 +536,7 @@ int md_video_frame_begin(int active_lines, int width) {
   s_width = (width > MD_FB_W) ? MD_FB_W : width;
   s_x0 = (MD_FB_W - s_width) / 2;
   gwenesis_vdp_set_buffer(s_line);
-  if (s_eight) fb_stream_begin(s_rows);
+  stream_begin();
   const int top = (active_lines - s_rows) / 2;
   return top > 0 ? top : 0;
 }
@@ -539,7 +546,7 @@ void md_video_blank_begin(const uint16_t palette[16]) {
   s_blank = true;
   s_blank_pal = palette;
   s_fix_n = 0;
-  if (s_eight) fb_stream_begin(s_rows);
+  stream_begin();
 }
 
 int md_video_rows(void) { return s_rows; }
@@ -601,6 +608,13 @@ void __not_in_flash_func(md_video_line)(int row) {
       c2p6((uint32_t *)slot, s_pens);
       fb_stream_row_done(row);
     }
+  } else if (s_tall16) {
+    /* Overscan: the row in the ST's own order, straight into its slot. */
+    uint8_t *slot = fb_stream_row(row);
+    if (slot) {
+      md_c2p((uint16_t *)slot, s_pens, s_pens + MD_FB_W);
+      fb_stream_row_done(row);
+    }
   } else {
     md_c2p(s_planar, s_pens, s_pens + MD_FB_W);
     md_draw_put_row(row, s_planar);
@@ -618,12 +632,15 @@ void md_video_frame_end(void) {
     }
     for (int i = 0; i < s_fix_n; i++) rgb[s_fix_pen[i]] = s_fix_rgb[i];
     fb_stream_end(rgb);
-  } else if (s_blank) {
-    fb_frame_publish(s_blank_pal);
   } else {
     uint16_t pal[16];
-    for (int i = 0; i < 16; i++) pal[i] = st_word(s_pal_rgb[i]);
-    for (int i = 0; i < s_fix_n; i++) pal[s_fix_pen[i]] = st_word(s_fix_rgb[i]);
-    fb_frame_publish(pal);
+    if (s_blank) {
+      memcpy(pal, s_blank_pal, sizeof(pal));
+    } else {
+      for (int i = 0; i < 16; i++) pal[i] = st_word(s_pal_rgb[i]);
+      for (int i = 0; i < s_fix_n; i++) pal[s_fix_pen[i]] = st_word(s_fix_rgb[i]);
+    }
+    if (s_tall16) fb_stream_end16(pal);
+    else fb_frame_publish(pal);
   }
 }

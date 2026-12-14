@@ -180,6 +180,7 @@ static uint32_t s_dither = 0;
 static uint32_t s_show_perf;
 static uint32_t s_tt_speaker;
 static uint32_t s_colours16; /* 16 colours even where 256 are possible */
+static uint32_t s_overscan;  /* an ST's top border open, where it can be */
 
 static uint8_t s_key_pad;   /* MD_* held on the keyboard */
 static uint8_t s_key_latch; /* pressed since the last frame, even if let go */
@@ -229,16 +230,20 @@ static void text_centred_row(int row, uint8_t pen, const char *s) {
 
 /* The menu's settings the m68k acts on: the TT speaker, at its next VBL
  * (userfw.s acts only on a TT, and only when the value changes), and the
- * colours, between frames. */
+ * colours and the overscan, between frames. */
 static void publish_settings(void) {
   uint8_t *cart = (uint8_t *)&__rom_in_ram_start__;
   *(volatile uint16_t *)(cart + CART_SPEAKER_OFFSET) = (uint16_t)(s_tt_speaker != 0);
   *(volatile uint16_t *)(cart + CART_COLOURS_OFFSET) = (uint16_t)(s_colours16 != 0);
+  *(volatile uint16_t *)(cart + CART_OVERSCAN_OFFSET) = (uint16_t)(s_overscan != 0);
 }
 
 static bool is_tt(void) { return (fb_machine_caps() & FB_CAPS_TT) != 0; }
 static bool is_falcon(void) { return (fb_machine_caps() & FB_CAPS_FALCON) != 0; }
 static bool can_256(void) { return (fb_machine_caps() & FB_CAPS_256) != 0; }
+static bool can_overscan(void) {
+  return (fb_machine_caps() & FB_CAPS_OVERSCAN) != 0;
+}
 
 /* Wait for the framebuffer, pumping the ST's reports meanwhile. Gives up
  * after fb.c's own timeout, so this cannot hang. */
@@ -477,17 +482,19 @@ static void load_game(int index) {
 
 #define UI_ITEM_TT_SPEAKER 0
 #define UI_ITEM_COLOURS 1
-#define UI_ITEM_SOUND 2
-#define UI_ITEM_DITHER 3
-#define UI_ITEM_PERF 4
-#define UI_ITEM_RESET 5
-#define UI_ITEM_ABOUT 6
-#define UI_ITEM_EXIT 7
-#define UI_ITEM_COUNT 8
+#define UI_ITEM_OVERSCAN 2
+#define UI_ITEM_SOUND 3
+#define UI_ITEM_DITHER 4
+#define UI_ITEM_PERF 5
+#define UI_ITEM_RESET 6
+#define UI_ITEM_ABOUT 7
+#define UI_ITEM_EXIT 8
+#define UI_ITEM_COUNT 9
 
 /* Not every item is there on every machine: TT SPEAKER only once the m68k
- * has reported a TT, COLOURS only where 256 colours are possible, and
- * DITHER only in 16 colours (with 256 there is nothing to dither). A
+ * has reported a TT, COLOURS only where 256 colours are possible, OVERSCAN
+ * only on an ST or an STE that can open its top border, and DITHER only in
+ * 16 colours (with 256 there is nothing to dither). A
  * selection < 0 (-1 being the row next to the cartridges) is the
  * (-sel)th item shown, counting up from UI_ITEM_TT_SPEAKER. COLOURS sits
  * below DITHER, so switching it leaves the selection where it was. */
@@ -495,6 +502,7 @@ static bool ui_shown(int item) {
   switch (item) {
     case UI_ITEM_TT_SPEAKER: return is_tt();
     case UI_ITEM_COLOURS: return can_256();
+    case UI_ITEM_OVERSCAN: return can_overscan();
     case UI_ITEM_DITHER: return !can_256() || s_colours16;
     default: return true;
   }
@@ -519,6 +527,7 @@ static const char *settings_label(int item) {
   switch (item) {
     case UI_ITEM_TT_SPEAKER: return "TT SPEAKER";
     case UI_ITEM_COLOURS: return "COLOURS";
+    case UI_ITEM_OVERSCAN: return "OVERSCAN";
     case UI_ITEM_SOUND: return "SOUND";
     case UI_ITEM_DITHER: return "DITHER";
     case UI_ITEM_PERF: return "TIMINGS";
@@ -533,6 +542,7 @@ static const char *settings_value(int item) {
   switch (item) {
     case UI_ITEM_TT_SPEAKER: return OnOff[s_tt_speaker ? 1 : 0];
     case UI_ITEM_COLOURS: return s_colours16 ? "16" : "256";
+    case UI_ITEM_OVERSCAN: return s_overscan ? "TOP" : "OFF";
     case UI_ITEM_SOUND: return OnOff[s_sound ? 1 : 0];
     case UI_ITEM_DITHER: return OnOff[s_dither ? 1 : 0];
     case UI_ITEM_PERF: return OnOff[s_show_perf ? 1 : 0];
@@ -576,6 +586,7 @@ static void ui_adjust(int dir) {
   switch (sel_to_item(s_selected)) {
     case UI_ITEM_TT_SPEAKER: s_tt_speaker = on; break;
     case UI_ITEM_COLOURS: s_colours16 = !on; break;
+    case UI_ITEM_OVERSCAN: s_overscan = on; break;
     case UI_ITEM_SOUND: s_sound = on; break;
     case UI_ITEM_DITHER:
       s_dither = on;
@@ -748,8 +759,10 @@ static void draw_about(const struct menu_style *st) {
                                         : "NO CARTRIDGE");
   str_append(buf, sizeof(buf), is_tt() ? " ON A TT" : is_falcon() ? " ON A FALCON" : "");
   menu_centred(y++, st->ink, buf);
-  menu_centred(y++, st->ink,
-               fb_display_mode() == FB_MODE_16 ? "16 COLOURS" : "256 COLOURS");
+  const unsigned mode = fb_display_mode();
+  menu_centred(y++, st->ink, mode == FB_MODE_16         ? "16 COLOURS"
+                             : mode == FB_MODE_OVERSCAN ? "16 COLOURS, OVERSCAN"
+                                                        : "256 COLOURS");
 
   buf[0] = '\0';
   str_append(buf, sizeof(buf), "EMU ");

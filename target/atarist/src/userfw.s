@@ -31,6 +31,12 @@
 ; in rp/src/include/cart_shared.h). It flips and acknowledges as above
 ; once every row is in.
 ;
+; Overscan, ST Low with the top border open (an ST or an STE, when the
+; menu asks): 228 lines show, room for all of the Mega Drive's 224, so a
+; frame of 16-colour rows streams through the framebuffer the same way.
+; Timer A, set going by the VBL handler, opens the border each frame
+; (ovsc_timer_a).
+;
 ; Until the acknowledgement the framebuffer is the ST's: the RP does not
 ; touch it (rp/src/fb.c). A frame takes ~18 ms to copy on a plain ST,
 ; which leaves the RP too little of the VBL to draw the next one, so the
@@ -40,17 +46,23 @@
 ; handlers are stubbed to single-rte dummies and the MFP sources are
 ; disabled. The VBL ($70) and the keyboard ACIA ($118) have handlers of
 ; our own: IKBD bytes are forwarded to the RP the moment they arrive, as
-; a cart-bus read at IKBD_WINDOW_BASE + byte.
+; a cart-bus read at IKBD_WINDOW_BASE + byte. In overscan Timer A has
+; one too (ovsc_timer_a), and Timer B counts lines for it, its
+; interrupt left off.
 ;
 ; --- Constants ----------------------------------------------------
 
-; Atari ST shifter video base registers. Only HIGH+MID are written; the
-; STE-only LOW byte stays at TOS's 0, matching our 256-byte-aligned
-; screens at $70000 and $78000 (and past them, in 256 colours, which
-; only machines that have the LOW byte reach).
+; Atari ST shifter video base registers. Only HIGH+MID change; the
+; LOW byte (an STE's and later; clear_base_low) stays at 0, matching our
+; 256-byte-aligned screens at $70000 and $78000 (and past them, in 256
+; colours and overscan).
 VIDEO_BASE_ADDR_HIGH  equ $FFFF8201
 VIDEO_BASE_ADDR_MID   equ $FFFF8203
 VIDEO_BASE_ADDR_LOW   equ $FFFF820D
+VIDEO_COUNT_HIGH      equ $FFFF8205          ; the video counter: where the Shifter reads now
+VIDEO_COUNT_MID       equ $FFFF8207
+VIDEO_COUNT_LOW       equ $FFFF8209
+SYNC_MODE             equ $FFFF820A          ; bit 1 set: 50 Hz
 
 PALETTE_BASE          equ $FFFF8240          ; 16 hardware palette words
 
@@ -75,9 +87,12 @@ UFW8_TAKEN            equ $00077E36          ; word: rows of the frame copied so
 UFW_MODE16            equ $00077E38          ; word: the 16-colour mode: a TT's TT_SHIFT, a Falcon's VsetMode
 UFW_VMODE8            equ $00077E3A          ; word: a Falcon's VsetMode for 256 colours
 UFW_MODE              equ $00077E3C          ; byte: the screen now, MODE_*
-UFW_CAP8              equ $00077E3D          ; byte: the 256-colour MODE_* this machine has, 0 = none
+UFW_CAP8              equ $00077E3D          ; byte: the streamed MODE_* this machine has, 0 = none
 UFW8_ACTIVE           equ $00077E3E          ; byte: $FF = a frame's rows are being copied
 UFW_VDO               equ $00077E3F          ; byte: the _VDO cookie's machine, VDO_*
+UFW8_RING_END         equ $00077E40          ; longword: the end of the ring, in the streamed mode here
+UFW8_FORMAT           equ $00077E44          ; word: the FRAME_FORMAT of a streamed frame here
+UFW_SYNC_SAVE         equ $00077E46          ; byte: SYNC_MODE as TOS left it (overscan)
 UFW_SNDCAP            equ $00077F06          ; byte: the machine report (SNDCAP_* bits)
 UFW_SPK_STATE         equ $00077F07          ; byte: TT speaker setting last applied ($00 off, $FF on, $01 none yet)
 UFW_SPK_PORTA         equ $00077F08          ; byte: YM port A as TOS left it (TT: bit 6 put back on exit)
@@ -194,6 +209,9 @@ MFP_IMRB              equ $FFFFFA15
 MFP_VR                equ $FFFFFA17          ; bit 3 = S: 1 = software EOI, 0 = auto-EOI
 MFP_TACR              equ $FFFFFA19
 MFP_TBCR              equ $FFFFFA1B
+MFP_TADR              equ $FFFFFA1F
+MFP_TBDR              equ $FFFFFA21
+MFP_TIMERA_BIT        equ 5                  ; IERA/IMRA bit for Timer A
 
 ; IRQ vector slots we take over.
 VEC_HBL               equ $68
@@ -212,9 +230,10 @@ FRAMEACK_WINDOW_BASE  equ $FB8400            ; + low byte of the frame copied (C
 SNDCAP_WINDOW_BASE    equ $FB8600            ; + SNDCAP bits, every VBL
 SNDCAP_TT_SPEAKER     equ 1                  ; bit: a TT, whose internal speaker the menu switches
 SNDCAP_FALCON         equ 2                  ; bit: a Falcon
-SNDCAP_MODE_SHIFT     equ 3                  ; bits 3-4: the screen now, MODE_* (FB_MODE_* in fb.h)
-SNDCAP_MODE_MASK      equ $18
-SNDCAP_256            equ 5                  ; bit: 256 colours are possible here
+SNDCAP_MODE_SHIFT     equ 3                  ; bits 3-5: the screen now, MODE_* (FB_MODE_* in fb.h)
+SNDCAP_MODE_MASK      equ $38
+SNDCAP_256            equ 6                  ; bit: 256 colours are possible here
+SNDCAP_OVERSCAN       equ 7                  ; bit: the top border can be opened here
 ROWSACK_WINDOW_BASE   equ $FB8C00            ; + rows of a 6-plane frame copied (CART_ROWS_ACK_WINDOW)
 
 ; Cookie jar (_p_cookies).
@@ -267,6 +286,26 @@ VM_VGA                equ $0010
 VM_PAL                equ $0020
 VM_VERTFLAG           equ $0100              ; on VGA, every line twice
 MON_VGA               equ 2                  ; VgetMonitor: 0 SM124, 1 RGB, 2 VGA, 3 TV
+
+; --- Overscan ------------------------------------------------------
+; ST Low with the top border open: 229 rows fetched a frame, the first
+; showing the border colour, so 228 seen. The RP sends 224 rows of 160
+; bytes in the ST's own order (cart_shared.h, "Overscan"), copied into
+; rows 3-226 of two pages from $78000 (one 256-byte-aligned page past
+; the other); rows 0-2 and 227-228 stay clear. Needs 1 MB: on 512 KB
+; the second page is TOS's screen.
+MODE_OVERSCAN         equ 4
+OVERSCAN_ADDR         equ $00FA4016          ; word: the menu's OVERSCAN, 0 = off (CART_OVERSCAN_OFFSET)
+FORMAT_ROWS4          equ 2                  ; CART_FORMAT_ROWS4
+ROW4_BYTES            equ 160                ; CART_ROWS4_ROW_BYTES
+RING4_ROWS            equ 200                ; CART_RING4_ROWS
+RING4_END             equ UFW_FB_SRC+RING4_ROWS*ROW4_BYTES
+UFW4_SIZE             equ $9000              ; 229 rows of 160 bytes, rounded up to 256
+UFW4_PAGE_B           equ UFW8_PAGE_A+UFW4_SIZE
+UFW4_FIRST            equ 3*ROW4_BYTES       ; past the hidden row, 224 centred in 228
+OVSC_TA_COUNT         equ 100                ; Timer A ticks of 20.35 us from the VBL: line ~32
+OVSC_TA_LATE          equ 4                  ; ticks late at most (a line and a quarter)
+OVSC_WAIT             equ 400                ; polls for line 34's end: several lines at any speed
 
 ; --- Xpad: extended controller input ------------------------------
 ; Xpad (https://github.com/neilrackett/atarist-xpad) is an open standard
@@ -400,13 +439,13 @@ userfw:
     dc.w    $4E7B, $0002             ; movec d0, cacr
 .cache_done:
 
-    ; --- 256 colours? -----------------------------------------------
-    ; A TT (on a colour monitor: main.s has sent a mono one to GEM) or a
-    ; Falcon on anything but an SM124, with room for two pages from
-    ; $78000 below main.s's boot code. Only finds out: check_mode, once
-    ; the loop's handlers are in, switches the screen. A Falcon's
-    ; monitor and its 16-colour mode come from TOS. XBIOS clobbers
-    ; D0-D2/A0-A2; D3/D4 are kept.
+    ; --- 256 colours, or overscan? ------------------------------------
+    ; 256 colours: a TT (on a colour monitor: main.s has sent a mono one
+    ; to GEM) or a Falcon on anything but an SM124. Overscan: an ST or an
+    ; STE. Either with room for two pages from $78000 below main.s's
+    ; boot code. Only finds out: check_mode, once the loop's handlers
+    ; are in, switches the screen. A Falcon's monitor and its 16-colour
+    ; mode come from TOS. XBIOS clobbers D0-D2/A0-A2; D3/D4 are kept.
     clr.b   UFW_CAP8
     clr.b   UFW_MODE
     sf      UFW8_ACTIVE
@@ -424,7 +463,7 @@ userfw:
     bra     .cap_have
 .cap_falcon:
     cmpi.b  #VDO_FALCON, UFW_VDO
-    bne     .cap_done
+    bne     .cap_st
     move.w  #89, -(sp)               ; XBIOS VgetMonitor
     trap    #14
     addq.l  #2, sp
@@ -448,7 +487,7 @@ userfw:
     bra.s   .cap_have
 .cap_rgb:
     cmpi.l  #UFW8_PAGE_A+2*UFW8_SIZE_RGB, d3
-    blo.s   .cap_done
+    blo     .cap_done
     andi.w  #VM_PAL, d0              ; RGB or a TV: 320x200 at ST Low's 50 or 60 Hz
     ori.w   #VM_BPS8, d0
     move.w  d0, UFW_VMODE8
@@ -458,10 +497,28 @@ userfw:
     move.b  #MODE_FALCON_RGB, UFW_CAP8
 .cap_have:
     bset    #SNDCAP_256, UFW_SNDCAP
+    move.l  #RING_END, UFW8_RING_END
+    move.w  #FORMAT_PLANES6, UFW8_FORMAT
+.cap_xor:
     move.l  UFW8_SIZE, d0
     addi.l  #UFW8_PAGE_A, d0         ; page B
     eori.l  #UFW8_PAGE_A, d0
     move.l  d0, UFW8_XOR
+    bra.s   .cap_done
+.cap_st:
+    cmpi.b  #VDO_TT, UFW_VDO
+    bhs.s   .cap_done                ; something newer than a Falcon
+    cmpi.l  #UFW8_PAGE_A+2*UFW4_SIZE, d3
+    blo.s   .cap_done
+    move.b  SYNC_MODE.w, UFW_SYNC_SAVE
+    move.l  #UFW4_SIZE, UFW8_SIZE
+    move.l  #UFW4_FIRST, UFW8_FIRST
+    move.w  #ROWS8_TALL, UFW8_ROWS
+    move.l  #RING4_END, UFW8_RING_END
+    move.w  #FORMAT_ROWS4, UFW8_FORMAT
+    move.b  #MODE_OVERSCAN, UFW_CAP8
+    bset    #SNDCAP_OVERSCAN, UFW_SNDCAP
+    bra.s   .cap_xor
 .cap_done:
 
     ; --- Locate an Xpad provider (optional) -----------------------
@@ -640,7 +697,7 @@ userfw:
     move.w  #$2300, sr
 
     ; The screen the RP asks for: 256 colours where there are, unless the
-    ; menu has said 16.
+    ; menu has said 16; overscan where the menu has asked for it.
     bsr     check_mode
 
     ; --- Per-VBL loop: 16 colours ---
@@ -707,7 +764,7 @@ userfw:
     bsr     check_mode
     bra     .vbl_loop
 
-    ; --- The loop: 256 colours ---
+    ; --- The loop: 256 colours, or overscan ---
     ; No VBL wait: a frame's rows are copied as soon as the RP has
     ; converted them, so the loop spins on the counters in the shared
     ; region. The VBL handler does the YM and the report meanwhile.
@@ -732,8 +789,9 @@ userfw:
     bne.s   .loop8
     move.l  d0, UFW_LAST_FRAME
     sf      UFW8_ACTIVE
-    cmpi.w  #FORMAT_PLANES6, FRAME_FORMAT_ADDR
-    bne     .ack8                         ; 16 colours: not ours
+    move.w  FRAME_FORMAT_ADDR, d0
+    cmp.w   UFW8_FORMAT, d0
+    bne     .ack8                         ; another mode's: not ours
     clr.w   UFW8_TAKEN
     move.l  #UFW_FB_SRC, UFW8_SRC
     move.l  UFW_SCREEN_PAGE, d0
@@ -753,10 +811,16 @@ userfw:
     add.w   d6, UFW8_TAKEN
     movea.l UFW8_SRC, a6
     movea.l UFW8_DST, a5
-    lea     RING_END, a0
-    cmpi.b  #MODE_TT, UFW_MODE
+    movea.l UFW8_RING_END, a0
+    move.b  UFW_MODE, d0
+    cmpi.b  #MODE_OVERSCAN, d0
+    beq.s   .copy4
+    cmpi.b  #MODE_TT, d0
     bne.s   .copy8_falcon
     bsr     copy8_tt
+    bra.s   .copied8
+.copy4:
+    bsr     copy4
     bra.s   .copied8
 .copy8_falcon:
     bsr     copy8_falcon
@@ -777,12 +841,21 @@ userfw:
     ; Every row is in, so the colours are too: the RP writes them before
     ; the last ROWS_READY. Into RAM for userfw_vbl, then the flip, as for
     ; 16 colours, but the base's HIGH byte changes too.
+    cmpi.b  #MODE_OVERSCAN, UFW_MODE
+    bne.s   .latch8_256
+    lea     PALETTE_ADDR, a1              ; overscan: 16 words
+    lea     UFW_PEND_PAL, a2
+    movem.l (a1), d0-d7
+    movem.l d0-d7, (a2)
+    bra.s   .flip8
+.latch8_256:
     lea     PAL8_ADDR, a1
     lea     UFW_PEND_PAL8, a2
     moveq   #(PAL8_BYTES/4)-1, d0
 .latch8:
     move.l  (a1)+, (a2)+
     dbra    d0, .latch8
+.flip8:
     move.w  sr, -(sp)
     ori.w   #$0700, sr
     move.b  UFW_SCREEN_PAGE+1, VIDEO_BASE_ADDR_HIGH.w
@@ -868,6 +941,12 @@ userfw:
     move.l  20(a5), VEC_TIMERA.w
     move.l  UFW_VBL_VEC_SAVE, VBL_VECTOR.w
 
+    ; Where overscan is possible, the sync rate as TOS had it.
+    cmpi.b  #MODE_OVERSCAN, UFW_CAP8
+    bne.s   .sync_back
+    move.b  UFW_SYNC_SAVE, SYNC_MODE.w
+.sync_back:
+
     move.w  #$2300, sr
 
     ; Restore the screen base via XBIOS Setscreen.
@@ -881,6 +960,8 @@ userfw:
     ; 256 colours on a Falcon: ST Low back, through TOS.
     cmpi.b  #MODE_FALCON_VGA, UFW_MODE
     blo.s   .falcon_mode_back
+    cmpi.b  #MODE_FALCON_RGB, UFW_MODE
+    bhi.s   .falcon_mode_back
     move.w  UFW_MODE16, -(sp)
     move.w  #88, -(sp)                ; XBIOS VsetMode
     trap    #14
@@ -897,9 +978,20 @@ userfw:
 ; page and its colours appear together. Everything it touches is saved,
 ; since the VBL can land in the middle of a copy.
 ;
+; In overscan it first sets the frame up for ovsc_timer_a: 50 Hz, so a
+; frame the ISR has to leave alone is an ordinary one, and Timer A
+; started from here, before anything else, to fire at line ~32.
+;
 ; This replaces TOS's VBL handler entirely while userfw runs, so the
 ; mouse, cursor blink, key repeat and _vblqueue all stop.
 userfw_vbl:
+    cmpi.b  #MODE_OVERSCAN, UFW_MODE
+    bne.s   .vbl_ta_done
+    move.b  #2, SYNC_MODE.w
+    clr.b   MFP_TACR.w
+    move.b  #OVSC_TA_COUNT, MFP_TADR.w
+    move.b  #4, MFP_TACR.w                ; delay mode, /50: 20.35 us a tick
+.vbl_ta_done:
     clr.w   UFW_VBL_FLAG.w
     movem.l d0-d3/a0-a2, -(sp)
 
@@ -968,8 +1060,11 @@ userfw_vbl:
     ; colours 64 TT words or Falcon longs.
     tst.w   UFW_PAL_PENDING
     beq.s   .vbl_done
-    tst.b   UFW_MODE
+    move.b  UFW_MODE, d0
+    beq.s   .vbl_pal16
+    cmpi.b  #MODE_OVERSCAN, d0
     bne.s   .vbl_pal8
+.vbl_pal16:
     lea     UFW_PEND_PAL, a0
     lea     PALETTE_BASE.w, a1
     rept    8
@@ -1026,11 +1121,61 @@ userfw_acia_irq:
 
 ; -------------------------------------------------------------------
 ; userfw_dummy_irq -- single-rte IRQ handler for vectors we want to
-; silence (HBL $68, Timer-A $134, Timer-B $120, Timer-C $114,
-; Timer-D $110). Stopping TOS's handlers cuts the per-frame jitter they
+; silence (HBL $68, Timer-A $134 but in overscan, Timer-B $120,
+; Timer-C $114, Timer-D $110). Stopping TOS's handlers cuts the per-frame jitter they
 ; impose on the copy; we don't need their behaviour because MD/MegaDrive
 ; owns the screen and the IKBD until the exit.
 userfw_dummy_irq:
+    rte
+
+; -------------------------------------------------------------------
+; ovsc_timer_a -- Timer A, in overscan only: opens the top border. The
+; GLUE starts a 50 Hz frame's picture at line 63 but a 60 Hz one's at
+; line 34, and decides in lines 25 to 33; userfw_vbl has Timer A fire at
+; line ~32. So: 60 Hz now, then 50 Hz again as soon as line 34, the
+; first fetched, has ended (Timer B counting Display Enable ends, its
+; interrupt left off). 229 rows are fetched, lines 34 to 262; the first,
+; fetched at 60 Hz, shows the border colour. Nothing is cycle-counted,
+; so it works at any CPU speed; the technique is STDL's (atarist-
+; reminiscence), its top-border mode.
+;
+; Too late, and the frame is left alone, an ordinary one: when the
+; timer has counted on past its fire (it reloads and keeps going), or
+; when the Shifter has started reading a page, so the picture has
+; begun. Auto-EOI, so no in-service acknowledge.
+ovsc_timer_a:
+    movem.l d0-d1/a0, -(sp)
+    move.b  MFP_TADR.w, d0
+    clr.b   MFP_TACR.w                    ; once a frame
+    cmpi.b  #OVSC_TA_COUNT-OVSC_TA_LATE, d0
+    blo.s   .done
+    move.b  VIDEO_COUNT_HIGH.w, d0
+    move.b  VIDEO_COUNT_MID.w, d1
+    cmpi.b  #((UFW8_PAGE_A>>16)&$FF), d0
+    bne.s   .page_b
+    cmpi.b  #((UFW8_PAGE_A>>8)&$FF), d1
+    beq.s   .at_start
+.page_b:
+    cmpi.b  #((UFW4_PAGE_B>>16)&$FF), d0
+    bne.s   .done
+    cmpi.b  #((UFW4_PAGE_B>>8)&$FF), d1
+    bne.s   .done
+.at_start:
+    tst.b   VIDEO_COUNT_LOW.w
+    bne.s   .done
+    clr.b   SYNC_MODE.w                   ; 60 Hz
+    lea     MFP_TBDR.w, a0
+    clr.b   MFP_TBCR.w
+    move.b  #200, (a0)
+    move.b  #8, MFP_TBCR.w                ; event count: Display Enable ends
+    move.w  #OVSC_WAIT, d1
+.wait:
+    cmpi.b  #200, (a0)
+    dbne    d1, .wait
+    move.b  #2, SYNC_MODE.w               ; 50 Hz
+    clr.b   MFP_TBCR.w
+.done:
+    movem.l (sp)+, d0-d1/a0
     rte
 
 ; -------------------------------------------------------------------
@@ -1067,14 +1212,23 @@ spk_update:
 
 ; -------------------------------------------------------------------
 ; check_mode -- puts the screen in the mode the RP asks for: 256 colours
-; (UFW_CAP8) unless the machine has none or the menu's COLOURS says 16.
+; where the machine has them (UFW_CAP8) unless the menu's COLOURS says
+; 16, or on an ST overscan where the menu's OVERSCAN asks for it.
 ; Called between frames only, so no copy is under way; a frame the RP
 ; sends in the old mode is acknowledged untouched, and it draws the next
-; in the mode the report then gives. 256 colours start on two clear
-; pages, black, page A on screen; 16 colours on ST Low's page A, black
-; until the next frame brings its palette. Clobbers D0-D2/D7/A0-A2.
+; in the mode the report then gives. 256 colours and overscan start on
+; two clear pages, black, page A on screen; 16 colours on ST Low's page
+; A, black until the next frame brings its palette. Clobbers
+; D0-D2/D7/A0-A2.
 check_mode:
     moveq   #MODE_16, d7
+    cmpi.b  #MODE_OVERSCAN, UFW_CAP8
+    bne.s   .want256
+    tst.w   OVERSCAN_ADDR
+    beq.s   .want
+    moveq   #MODE_OVERSCAN, d7
+    bra.s   .want
+.want256:
     tst.w   COLOURS_ADDR
     bne.s   .want
     move.b  UFW_CAP8, d7                  ; MODE_16 where there is no other
@@ -1094,8 +1248,10 @@ check_mode:
     move.b  d0, UFW_SNDCAP
 
     ; A Falcon's mode is TOS's to set.
-    cmpi.b  #MODE_TT, UFW_CAP8
-    beq.s   .regs
+    cmpi.b  #MODE_FALCON_VGA, UFW_CAP8
+    blo.s   .regs
+    cmpi.b  #MODE_FALCON_RGB, UFW_CAP8
+    bhi.s   .regs
     move.w  UFW_MODE16, d0
     tst.b   d7
     beq.s   .vsetmode
@@ -1105,10 +1261,11 @@ check_mode:
 .regs:
     moveq   #0, d1
     tst.b   d7
-    beq.s   .to16
+    beq     .to16
 
-    ; 256 colours: both pages clear (planes 6 and 7 are never written
-    ; again), the first 64 colours black, page A on screen.
+    ; 256 colours or overscan: both pages clear (planes 6 and 7, and the
+    ; rows around overscan's picture, are never written again), black,
+    ; page A on screen.
     lea     UFW8_PAGE_A, a0
     move.l  UFW8_SIZE, d0
     lsr.l   #3, d0                        ; two pages, 16 bytes a pass
@@ -1121,6 +1278,12 @@ check_mode:
     dbra    d0, .clear
     lea     FALCON_PALETTE.w, a0
     moveq   #(PAL8_BYTES/4)-1, d0
+    cmpi.b  #MODE_OVERSCAN, d7
+    bne.s   .black_tt
+    lea     PALETTE_BASE.w, a0
+    moveq   #7, d0                        ; 16 words
+    bra.s   .black
+.black_tt:
     cmpi.b  #MODE_TT, d7
     bne.s   .black
     lea     TT_PALETTE.w, a0
@@ -1130,7 +1293,15 @@ check_mode:
     dbra    d0, .black
     move.b  #((UFW8_PAGE_A>>16)&$FF), VIDEO_BASE_ADDR_HIGH.w
     move.b  #((UFW8_PAGE_A>>8)&$FF), VIDEO_BASE_ADDR_MID.w
-    clr.b   VIDEO_BASE_ADDR_LOW.w
+    bsr     clear_base_low
+    cmpi.b  #MODE_OVERSCAN, d7
+    bne.s   .ovsc_on_done
+    ; Overscan: Timer A's handler in, and on (userfw_vbl starts it).
+    lea     ovsc_timer_a(pc), a0
+    move.l  a0, VEC_TIMERA.w
+    bset    #MFP_TIMERA_BIT, MFP_IERA.w
+    bset    #MFP_TIMERA_BIT, MFP_IMRA.w
+.ovsc_on_done:
     cmpi.b  #MODE_TT, d7
     bne.s   .tt_low_done
     move.w  #TT_LOW, TT_SHIFT.w
@@ -1140,8 +1311,17 @@ check_mode:
     move.l  d0, UFW_SCREEN_PAGE           ; page B is drawn first
     rts
 
-    ; 16 colours: ST Low, page A on screen, black.
+    ; 16 colours: ST Low, page A on screen, black. From overscan, Timer
+    ; A off and the sync rate as TOS had it.
 .to16:
+    cmpi.b  #MODE_OVERSCAN, UFW_CAP8
+    bne.s   .ovsc_off_done
+    bclr    #MFP_TIMERA_BIT, MFP_IERA.w
+    bclr    #MFP_TIMERA_BIT, MFP_IMRA.w
+    clr.b   MFP_TACR.w
+    clr.b   MFP_TBCR.w
+    move.b  UFW_SYNC_SAVE, SYNC_MODE.w
+.ovsc_off_done:
     lea     PALETTE_BASE.w, a0
     moveq   #7, d0
 .black16:
@@ -1149,12 +1329,22 @@ check_mode:
     dbra    d0, .black16
     move.b  #((UFW_SCREEN_A>>16)&$FF), VIDEO_BASE_ADDR_HIGH.w
     move.b  #((UFW_SCREEN_A>>8)&$FF), VIDEO_BASE_ADDR_MID.w
-    clr.b   VIDEO_BASE_ADDR_LOW.w
+    bsr     clear_base_low
     cmpi.b  #MODE_TT, UFW_CAP8
     bne.s   .st_low_done
     move.w  UFW_MODE16, TT_SHIFT.w
 .st_low_done:
     move.l  #UFW_SCREEN_B, UFW_SCREEN_PAGE
+    rts
+
+; -------------------------------------------------------------------
+; clear_base_low -- the screen base's LOW byte to 0, where there is one:
+; an STE, a TT, a Falcon (_VDO 1 or more). A plain ST has none.
+clear_base_low:
+    tst.b   UFW_VDO
+    beq.s   .done
+    clr.b   VIDEO_BASE_ADDR_LOW.w
+.done:
     rts
 
 ; -------------------------------------------------------------------
@@ -1215,6 +1405,29 @@ copy8_falcon:
     movem.l d3-d5, 16(a5)
     lea     32(a5), a5
     dbra    d7, .pair
+    cmpa.l  a0, a6
+    bne.s   .next
+    lea     UFW_FB_SRC, a6
+.next:
+    dbra    d6, .row
+    rts
+
+; -------------------------------------------------------------------
+; copy4 -- overscan: D6 rows (at least one) of 160 bytes, in the ST's own
+; order, from the ring at A6 to the page at A5. A0 is the ring's end,
+; where A6 goes back to its start. Clobbers D0-D7/A1-A4.
+copy4:
+    subq.w  #1, d6
+.row:
+    movem.l (a6)+, d0-d5/a1-a4
+    movem.l d0-d5/a1-a4, (a5)
+    movem.l (a6)+, d0-d5/a1-a4
+    movem.l d0-d5/a1-a4, 40(a5)
+    movem.l (a6)+, d0-d5/a1-a4
+    movem.l d0-d5/a1-a4, 80(a5)
+    movem.l (a6)+, d0-d5/a1-a4
+    movem.l d0-d5/a1-a4, 120(a5)
+    lea     ROW4_BYTES(a5), a5
     cmpa.l  a0, a6
     bne.s   .next
     lea     UFW_FB_SRC, a6

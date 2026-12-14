@@ -50,8 +50,9 @@
  *                                        previous iteration)
  *   $FA4010  SHARED_VARIABLES    240 B  (60 indexed 4-byte slots.
  *                                        Slots 0..2 hold SPEAKER,
- *                                        COLOURS and the frame's
- *                                        format, slots 12..19 PALETTE,
+ *                                        COLOURS, OVERSCAN and the
+ *                                        frame's format, slots 12..19
+ *                                        PALETTE,
  *                                        below -- the other 49 slots
  *                                        are app-free.)
  *   $FA4010    SPEAKER             2 B  (slot 0; TT internal speaker
@@ -59,9 +60,12 @@
  *                                        CART_SPEAKER_OFFSET)
  *   $FA4014    COLOURS             2 B  (slot 1; 256 or 16 colours,
  *                                        see CART_COLOURS_OFFSET)
- *   $FA4018    FRAME_FORMAT        2 B  (slot 2; 16 colours or six
- *                                        planes, then ROWS_READY: see
- *                                        "256 colours" below)
+ *   $FA4016    OVERSCAN            2 B  (slot 1; an ST's top border,
+ *                                        see CART_OVERSCAN_OFFSET)
+ *   $FA4018    FRAME_FORMAT        2 B  (slot 2; 16 colours, six
+ *                                        planes or 16-colour rows,
+ *                                        then ROWS_READY: see "256
+ *                                        colours" and "Overscan" below)
  *   $FA4040    PALETTE            32 B  (slots 12..19; 16 ST colour
  *                                        words, applied to
  *                                        $FFFF8240.. by the m68k VBL
@@ -74,7 +78,8 @@
  *   $FA4500  APP_FREE          15872 B  (~15.5 KB free arena, ends at
  *                                        FRAMEBUFFER)
  *   $FA8300  FRAMEBUFFER       32000 B  (320x200 4 bpp low-res, or in 256
- *                                        colours a ring of 133 6-plane rows)
+ *                                        colours a ring of 133 6-plane rows,
+ *                                        in overscan of 200 4-plane ones)
  *   $FAFFFF  end of region
  */
 #define CART_CARTRIDGE_CODE_SIZE         0x4000  /* 16 KB cart-image budget */
@@ -101,6 +106,13 @@
  * in userfw.s. */
 #define CART_COLOURS_OFFSET              (CART_SHARED_VARIABLES_OFFSET + 4)  /* $4014 */
 
+/* Overscan ($FA4016, the second word of slot 1): the menu's OVERSCAN
+ * setting, published with COLOURS: 0 = off, 1 = the top border open
+ * where the ST can (see "Overscan" below). Zero, as the erased region
+ * starts, is off, the default. The m68k switches between frames as for
+ * COLOURS. Must match OVERSCAN_ADDR in userfw.s. */
+#define CART_OVERSCAN_OFFSET             (CART_SHARED_VARIABLES_OFFSET + 6)  /* $4016 */
+
 /* The frame's format (SHARED_VARIABLES slot 2, $FA4018): one word, written
  * before the frame counter is bumped. CART_FORMAT_16 for a 16-colour
  * frame, CART_FORMAT_PLANES6 for a frame in six planes (see "256 colours"
@@ -112,6 +124,7 @@
 #define CART_ROWS_READY_OFFSET           (CART_SHARED_VARIABLES_OFFSET + 10) /* $401A */
 #define CART_FORMAT_16                   0u
 #define CART_FORMAT_PLANES6              1u
+#define CART_FORMAT_ROWS4                2u
 
 /* 16-entry ST palette published by the RP, applied by the m68k VBL
  * handler to $FFFF8240..$FFFF825E each frame. Format: 16 contiguous
@@ -272,6 +285,23 @@
 #define CART_ROWS_ACK_WINDOW          0x8C00u /* $FB8C00, low 16 bits */
 #define CART_PAL8_OFFSET              (CART_YM_REGS_OFFSET + 0x200) /* $4300 */
 #define CART_PAL8_ENTRIES             64
+
+/* ---------------------------------------------------------------------
+ * Overscan: an ST's top border open
+ *
+ * On an ST, STE or Mega STE the m68k can open the top border (Timer A
+ * flips the sync rate inside the GLUE's top-border test), which shows 228
+ * lines rather than 200: room for all of a Mega Drive's 224. A frame is
+ * then 16 colours as usual, but 224 rows of 160 bytes, more than the
+ * framebuffer, so it streams through it as a 6-plane frame does: the same
+ * steps, with FRAME_FORMAT = CART_FORMAT_ROWS4, a ring of
+ * CART_RING4_ROWS rows of CART_ROWS4_ROW_BYTES, each row in the ST's own
+ * order (20 groups of four plane words, leftmost pixel in bit 15), and in
+ * step 3 the 16 palette words at CART_PALETTE_OFFSET rather than PAL8.
+ * The rows acknowledged at CART_ROWS_ACK_WINDOW are this ring's. Mirrored
+ * as FORMAT_ROWS4, ROW4_BYTES and RING4_ROWS in userfw.s. */
+#define CART_ROWS4_ROW_BYTES          160
+#define CART_RING4_ROWS               (CART_FRAMEBUFFER_SIZE / CART_ROWS4_ROW_BYTES) /* 200 */
 
 /* RP→m68k command sentinel values. The m68k polls the longword at
  * CART_CMD_SENTINEL_OFFSET; non-zero values steer it out of the
