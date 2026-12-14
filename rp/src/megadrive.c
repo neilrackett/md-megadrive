@@ -774,8 +774,10 @@ static void draw_about(const struct menu_style *st) {
 }
 
 /* The Help page: what each Mega Drive button, and the menu, is on the
- * ST. A row with no label carries on the one above; a heading is drawn
- * in inverse, like the selection bar. */
+ * ST, the keys in a column of their own. A row with no label carries on
+ * the one above; a heading is drawn in inverse, like the selection bar. */
+#define HELP_KEYS_X (MENU_TEXT_X + 8 * MD_CELL_W)
+
 struct help_row {
   bool heading;
   const char *label;
@@ -783,7 +785,7 @@ struct help_row {
 };
 
 static const struct help_row Help[] = {
-    {true, "MEGA DRIVE", "ATARI ST"},
+    {true, "IN THE GAME", ""},
     {false, "D-PAD", "CURSOR KEYS"},
     {false, "", "JOYSTICK"},
     {false, "A", "Z / CTRL / INS"},
@@ -809,7 +811,7 @@ static void draw_help(const struct menu_style *st) {
       pen = st->bg;
     }
     text(MENU_TEXT_X, y, pen, Help[i].label);
-    md_draw_text(MENU_TEXT_R, y, pen, Help[i].keys, FONT_ALIGN_RIGHT);
+    text(HELP_KEYS_X, y, pen, Help[i].keys);
   }
   menu_centred(MENU_ROWS - 1, st->ink, "PRESS ANY KEY");
 }
