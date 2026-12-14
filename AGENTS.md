@@ -254,9 +254,17 @@ is more than the framebuffer, so the framebuffer is a ring of
 
 The pens (`pens8_begin()` in `md_video.c`): pen 0 is the backdrop, then
 every CRAM colour gets a pen, duplicates sharing one; a mid-frame CRAM write
-gets an existing pen, a new one while there are any left, or the nearest.
+gets an existing pen, a free one while there are any left, or the nearest.
+A colour keeps its pen from frame to frame while it is in CRAM (the colours
+that had pens get them back before a new colour is given a free one), so a
+game cycling colours through its palette moves no pen and the frame's
+palette changes only where a colour is new. That matters in Hatari, whose
+TT draws each frame from the base latched for the next one, so every new
+page is shown for a VBL with the last page's palette: with pens assigned
+afresh each frame, Sonic's palette-cycling title screen flickered there.
 An overlay keeps pens 62 and 63 for its own two colours when the frame
-leaves them free, and otherwise borrows the frame's darkest and lightest.
+leaves them free (they are the last a colour gets while it is drawn), and
+otherwise borrows the frame's darkest and lightest.
 
 The screen (`check_mode` in `userfw.s`, between frames in either loop): the
 pages are `UFW8_PAGE_A` (`$78000`) and the one after it, 153,600 bytes each
@@ -550,9 +558,14 @@ are centred with the backdrop colour either side. The rest of this section
 is the 16-colour path, overscan's too; 256 colours needs neither the choice
 nor the dither.
 
-- **Choosing 16 colours.** Every CRAM colour that the *last drawn* frame
-  used is weighted by how many pixels used it (sampled every 4th pixel per
-  line into a 64-bin histogram), with the backdrop always in. A sprite's
+- **Choosing 16 colours.** Every CRAM colour is weighted by how many
+  pixels used it (sampled every 4th pixel per line into a 64-bin
+  histogram) over the frames drawn lately, with the backdrop always in:
+  each drawn frame adds its counts to a running total and takes 1/8 of it
+  away (`HIST_SHIFT`), so it averages about 8 frames. From the last frame
+  alone the palette followed animations: Sonic's turning rings moved the
+  light brown of Green Hill's checkered ground from pen to pen, about one
+  frame in ten at 25 or 50 fps; averaged, none. A sprite's
   pixel (the VDP sets `PIXATTR_SPRITE` in the line buffer) counts
   `SPRITE_WEIGHT` (4) times: measured against the exact colours, that
   cuts the error on a character such as Sonic by 10–55% (most where it is

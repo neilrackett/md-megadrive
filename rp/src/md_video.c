@@ -54,6 +54,18 @@ extern void md_c2p(uint16_t *dst, const uint8_t *src, const uint8_t *src_end);
  * below x4 the palette's hysteresis mostly keeps the old choice. */
 #define SPRITE_WEIGHT 4u
 
+/* 16 colours: the palette is chosen from how much each colour was used
+ * over the frames drawn lately, not the last one alone, or an animation
+ * swaps colours in and out of it as it runs: Sonic's rings, turning,
+ * moved the light brown of Green Hill's checkered ground from pen to
+ * pen. Each frame adds its count and takes 1/2^HIST_SHIFT of the
+ * running total away, so the total settles at 2^HIST_SHIFT frames'
+ * worth, and a colour new to the picture has two thirds of its weight
+ * after that many. Over 8 frames, in Green Hill at 25 and at 50 frames
+ * a second, no pixel whose colour stayed the same changed pen; from one
+ * frame, about one frame in ten had some that did. */
+#define HIST_SHIFT 3
+
 /* ------------------------------------------------------------------ */
 /* State                                                              */
 /* ------------------------------------------------------------------ */
@@ -81,21 +93,27 @@ static uint64_t s_dirty; /* CRAM indices whose entries are stale */
  * hole; it is rebuilt on demand, so nothing depends on its contents. */
 static uint32_t s_dither[512] __cart_app_free("dither");
 
-/* How much each CRAM index was used in the last frame drawn (sampled),
- * and in this one so far. */
+/* How much each CRAM index was used in this frame so far (sampled), and
+ * over the frames drawn before it: a running average, HIST_SHIFT. */
 static uint32_t s_hist_now[64];
-static uint32_t s_hist_last[64];
+static uint32_t s_hist[64];
 
 static int s_x0;      /* first pen column of the picture (32 for H32) */
 static int s_width;   /* picture width in pixels */
 static bool s_dither_on = false;
 static bool s_lut_stale; /* s_lut missed CRAM changes in 256-colour frames */
 
-/* 256 colours: a pen for each distinct colour, the backdrop's first. */
-static uint16_t s_p8_rgb[PENS8];
-static int s_p8_count;
-static int s_p8_limit;    /* PENS8, or OV_BG8 when the overlay has the top two */
-static uint8_t s_pen8[64]; /* pen of each CRAM index */
+/* 256 colours: a pen for each distinct colour, the backdrop's first. A
+ * colour keeps its pen from frame to frame while it is in CRAM, so a
+ * game cycling colours through its palette moves none, and a frame's
+ * palette differs from the last one's only in colours new to it. Shown
+ * with the last frame's palette for a VBL (as Hatari's TT shows each new
+ * page, a VBL before its palette), the picture keeps its colours but for
+ * those. */
+static uint16_t s_p8_rgb[PENS8]; /* each pen's colour, kept between frames */
+static uint64_t s_p8_used;       /* pens the frame has given colours */
+static uint64_t s_p8_avail;      /* pens it may give (not the overlay's) */
+static uint8_t s_pen8[64];       /* pen of each CRAM index */
 
 /* The frame begun. */
 static bool s_eight;                /* six planes, streamed (fb.h) */
@@ -251,17 +269,26 @@ static uint32_t palette_error(const uint16_t *pal, int pn, const uint16_t *cols,
   return total;
 }
 
+/* The frame just drawn into the running average. Rounding the decay up
+ * takes an index no longer used all the way to zero. */
+static void hist_fold(void) {
+  const uint32_t round = (1u << HIST_SHIFT) - 1u;
+  for (int i = 0; i < 64; i++)
+    s_hist[i] += s_hist_now[i] - ((s_hist[i] + round) >> HIST_SHIFT);
+}
+
 static void choose_palette(void) {
-  /* The distinct colours in CRAM, weighted by how much the last frame
-   * used them, sprites SPRITE_WEIGHT times over. On the first frame of a
-   * game nothing has been seen yet, so every entry counts the same. */
+  /* The distinct colours in CRAM, weighted by how much the frames drawn
+   * lately used them, sprites SPRITE_WEIGHT times over. On the first
+   * frame of a game nothing has been seen yet, so every entry counts the
+   * same. */
   uint16_t cols[64];
   uint32_t w[64];
   int n = 0;
   bool any = false;
-  for (int i = 0; i < 64; i++) any |= (s_hist_last[i] != 0);
+  for (int i = 0; i < 64; i++) any |= (s_hist[i] != 0);
   for (int i = 0; i < 64; i++) {
-    const uint32_t wi = any ? s_hist_last[i] : 1u;
+    const uint32_t wi = any ? s_hist[i] : 1u;
     if (wi == 0) continue;
     const uint16_t c = cram_rgb(CRAM[i]);
     int j = 0;
@@ -359,18 +386,44 @@ static void choose_palette(void) {
 /* 256 colours                                                        */
 /* ------------------------------------------------------------------ */
 
-/* The pen for 9-bit colour `c`: the one it already has, a new one while
- * any are left, else the nearest. A pen keeps its colour for the whole
- * frame, as rows already sent use it. */
+#define PEN_BIT(p) ((uint64_t)1 << (p))
+#define OV_PENS8 (PEN_BIT(OV_BG8) | PEN_BIT(OV_INK8))
+#define NO_PEN 0xFFu
+
+/* The first of `pens` whose colour is `c`, or -1. */
+static int pen8_holding(uint64_t pens, uint16_t c) {
+  for (; pens; pens &= pens - 1) {
+    const int i = __builtin_ctzll(pens);
+    if (s_p8_rgb[i] == c) return i;
+  }
+  return -1;
+}
+
+/* A pen the frame has not used yet, still holding `c` from an earlier
+ * frame, claimed; or -1. */
+static int pen8_reclaim(uint16_t c) {
+  const int p = pen8_holding(s_p8_avail & ~s_p8_used, c);
+  if (p >= 0) s_p8_used |= PEN_BIT(p);
+  return p;
+}
+
+/* The pen for 9-bit colour `c`: the one it has this frame, the one it
+ * had before, the lowest free one, else the nearest. A pen keeps its
+ * colour for the whole frame, as rows already sent use it. */
 static uint8_t pen8_for(uint16_t c) {
-  for (int i = 0; i < s_p8_count; i++)
-    if (s_p8_rgb[i] == c) return (uint8_t)i;
-  if (s_p8_count < s_p8_limit) {
-    s_p8_rgb[s_p8_count] = c;
-    return (uint8_t)s_p8_count++;
+  int p = pen8_holding(s_p8_used, c);
+  if (p < 0) p = pen8_reclaim(c);
+  if (p >= 0) return (uint8_t)p;
+  const uint64_t free = s_p8_avail & ~s_p8_used;
+  if (free) {
+    p = __builtin_ctzll(free);
+    s_p8_rgb[p] = c;
+    s_p8_used |= PEN_BIT(p);
+    return (uint8_t)p;
   }
   int best = 0, bd = 1 << 30;
-  for (int i = 0; i < s_p8_count; i++) {
+  for (uint64_t u = s_p8_used; u; u &= u - 1) {
+    const int i = __builtin_ctzll(u);
     const int d = dist2(c, s_p8_rgb[i]);
     if (d < bd) {
       bd = d;
@@ -381,13 +434,26 @@ static uint8_t pen8_for(uint16_t c) {
 }
 
 /* Pens for all 64 CRAM entries, the backdrop's colour on pen 0: the ST
- * shows pen 0 in the border, as the Mega Drive shows its backdrop. */
+ * shows pen 0 in the border, as the Mega Drive shows its backdrop. The
+ * colours that had pens get them back before any new colour gets one,
+ * so none loses its pen to a newcomer. With an overlay to draw, its two
+ * pens are the last given out, and only to a frame with no others left
+ * (overlay_begin() then borrows two of the frame's). */
 static void pens8_begin(void) {
-  memset(s_p8_rgb, 0, sizeof(s_p8_rgb));
-  s_p8_limit = PENS8;
   s_p8_rgb[0] = cram_rgb(CRAM[gwenesis_vdp_regs[7] & 63]);
-  s_p8_count = 1;
-  for (int i = 0; i < 64; i++) s_pen8[i] = pen8_for(cram_rgb(CRAM[i]));
+  s_p8_used = PEN_BIT(0);
+  s_p8_avail = s_ov_draw ? ~OV_PENS8 : ~(uint64_t)0;
+  for (int i = 0; i < 64; i++) {
+    const uint16_t c = cram_rgb(CRAM[i]);
+    int p = pen8_holding(s_p8_used, c);
+    if (p < 0) p = pen8_reclaim(c);
+    s_pen8[i] = p >= 0 ? (uint8_t)p : NO_PEN;
+  }
+  for (int i = 0; i < 64; i++) {
+    if (s_pen8[i] != NO_PEN) continue;
+    if (!(s_p8_avail & ~s_p8_used)) s_p8_avail = ~(uint64_t)0;
+    s_pen8[i] = pen8_for(cram_rgb(CRAM[i]));
+  }
 }
 
 /* Plane k's four bits for the four pixels of q, pixel 0 (the low byte)
@@ -435,9 +501,11 @@ static void overlay_begin(void) {
   s_fix_n = 0;
   if (!s_ov_draw) return;
   const uint16_t *pal = s_eight ? s_p8_rgb : s_pal_rgb;
-  const int n = s_eight ? s_p8_count : (s_pal_count > 0 ? s_pal_count : 16);
+  const uint64_t pens =
+      s_eight ? s_p8_used : PEN_BIT(s_pal_count > 0 ? s_pal_count : 16) - 1u;
   int d = 0, l = 0;
-  for (int i = 1; i < n; i++) {
+  for (int i = 1; i < 64; i++) {
+    if (!(pens & PEN_BIT(i))) continue;
     if (luma(pal[i]) < luma(pal[d])) d = i;
     if (luma(pal[i]) > luma(pal[l])) l = i;
   }
@@ -448,8 +516,8 @@ static void overlay_begin(void) {
     cd = RGB_NAVY;
     cl = RGB_WHITE;
   }
-  if (s_eight && s_p8_count <= OV_BG8) {
-    s_p8_limit = OV_BG8;
+  if (s_eight && !(s_p8_used & OV_PENS8)) {
+    s_p8_avail = ~OV_PENS8;
     s_ov_bg = OV_BG8;
     s_ov_ink = OV_INK8;
     fix(OV_BG8, cd);
@@ -475,7 +543,7 @@ void md_video_init(void) {
 
 void md_video_reset(void) {
   memset(s_hist_now, 0, sizeof(s_hist_now));
-  memset(s_hist_last, 0, sizeof(s_hist_last));
+  memset(s_hist, 0, sizeof(s_hist));
   memset(s_pal_rgb, 0, sizeof(s_pal_rgb));
   s_pal_count = 0;
   s_pal_gen++;
@@ -518,7 +586,7 @@ static void stream_begin(void) {
 int md_video_frame_begin(int active_lines, int width) {
   frame_mode();
   s_blank = false;
-  memcpy(s_hist_last, s_hist_now, sizeof(s_hist_now));
+  hist_fold();
   memset(s_hist_now, 0, sizeof(s_hist_now));
 
   if (s_eight) {

@@ -21,6 +21,14 @@ ST or an STE.
 - In 16 colours the sprites count four times over when the frame's
   colours are chosen, so the characters keep theirs (Sonic his blue and
   red shoes) at some cost to the scenery.
+- In 16 colours the frame's colours are chosen from what the last eight
+  or so frames showed, not the last one alone, so an animation no longer
+  swaps colours in and out: Sonic's turning rings made the light brown of
+  Green Hill's checkered ground flicker.
+- In 256 colours each colour keeps its pen from frame to frame, so a game
+  cycling its colours leaves the palette alone. In EmuMD, whose Hatari
+  shows a TT's new frame for a VBL with the last one's colours, Sonic's
+  title-screen clouds flickered.
 - A new **OVERSCAN** setting, on an ST, STE, MegaST or MegaSTE with 1 MB
   or more: **TOP** opens the top border, for 228 lines, so all 224 of a
   game's are shown in 16 colours. Timer A switches the screen to 60 Hz and

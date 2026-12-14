@@ -10,7 +10,7 @@ MD/MegaDrive turns your Atari ST into a Sega Mega Drive, powered by your Sidecar
 
 The whole console runs on the SidecarT: its 68000, its Z80, the VDP that draws the picture and the PSG that makes the sound. Your ST shows the result and does the listening, from the keyboard, a joystick or the mouse.
 
-The Mega Drive and the ST choose their colours from the same 512, so every colour a game uses is one your ST can show exactly; the catch is that the Mega Drive puts up to 61 on screen at once and the ST only 16. So MD/MegaDrive picks the best 16 for every frame from what's actually being shown, and shows every other colour as the nearest of them. The characters get first call on them: Sonic is small next to Green Hill, and would otherwise lose his blue and his red shoes to the scenery. The choice is held steady from frame to frame, so the picture doesn't flicker as the game scrolls.
+The Mega Drive and the ST choose their colours from the same 512, so every colour a game uses is one your ST can show exactly; the catch is that the Mega Drive puts up to 61 on screen at once and the ST only 16. So MD/MegaDrive picks the best 16 for every frame from what's actually being shown, and shows every other colour as the nearest of them. The characters get first call on them: Sonic is small next to Green Hill, and would otherwise lose his blue and his red shoes to the scenery. The choice is made over the last few frames and held steady, so the picture doesn't flicker as the game scrolls or as things on screen animate.
 
 A TT or a Falcon has no such problem: its 256-colour screen has room for every colour the Mega Drive can show at once, so there the picture is exactly what the console would draw, with no dithering at all.
 
