@@ -50,7 +50,7 @@ The settings sit above the cartridge list:
 - **Timings** puts the emulator's figures in the top-left corner: how long a frame takes to emulate, how many frames a second it runs, and how many of them your ST shows.
 - **Reset game** presses the console's reset button.
 - **About** shows the version, the credits and whether the cartridge is running as a PAL or an NTSC console.
-- **Help** lists the controls: the keys, joystick and mouse buttons for each of the Mega Drive's, and those that work the menu.
+- **Help** lists the controls: the keys, joystick and mouse buttons for each of the Mega Drive's, and the key for the menu.
 - **Exit to GEM** quits back to the desktop.
 
 On an ST, STE, MegaST or MegaSTE with 1 MB or more, **Overscan** turned on opens the top border, so the picture starts 29 lines higher and the screen has room for all 224 of a game's lines. It's off by default, as it's still being tried out on real hardware: if your monitor can't show that far up, or the picture ever jumps for a frame, turn it off again. The screen goes back to how TOS had it when you exit.

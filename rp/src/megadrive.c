@@ -773,45 +773,31 @@ static void draw_about(const struct menu_style *st) {
   menu_centred(MENU_ROWS - 1, st->ink, "PRESS ANY KEY");
 }
 
-/* The Help page: what each Mega Drive button, and the menu, is on the
- * ST, the keys in a column of their own. A row with no label carries on
- * the one above; a heading is drawn in inverse, like the selection bar. */
-#define HELP_KEYS_X (MENU_TEXT_X + 8 * MD_CELL_W)
+/* The Help page: what each Mega Drive button is on the ST, the keys in
+ * a column of their own. A row with no label carries on the one above;
+ * each button is a blank row down from the last. */
+#define HELP_KEYS_X (MENU_TEXT_X + 7 * MD_CELL_W)
 
-struct help_row {
-  bool heading;
-  const char *label;
-  const char *keys;
-};
-
-static const struct help_row Help[] = {
-    {true, "IN THE GAME", ""},
-    {false, "D-PAD", "CURSOR KEYS"},
-    {false, "", "JOYSTICK"},
-    {false, "A", "Z / CTRL / INS"},
-    {false, "B", "X / SPACE / ALT"},
-    {false, "", "FIRE / RIGHT MOUSE"},
-    {false, "C", "C / SHIFT / CLR"},
-    {false, "", "LEFT MOUSE"},
-    {false, "START", "RETURN / ENTER / P"},
-    {false, "MENU", "ESC"},
-    {true, "IN THE MENU", ""},
-    {false, "CHOOSE", "UP / DOWN"},
-    {false, "CHANGE", "LEFT / RIGHT"},
-    {false, "SELECT", "RETURN / FIRE"},
+static const char *const Help[][2] = {
+    {"D-PAD", "CURSOR KEYS"},
+    {"", "JOYSTICK"},
+    {"A", "Z / CTRL / INS"},
+    {"B", "X / SPACE / ALT"},
+    {"", "FIRE / RIGHT MOUSE"},
+    {"C", "C / SHIFT / CLR"},
+    {"", "LEFT MOUSE"},
+    {"START", "RETURN / ENTER / P"},
+    {"MENU", "ESC"},
 };
 
 static void draw_help(const struct menu_style *st) {
   draw_box(st, false, false);
+  int row = 0;
   for (int i = 0; i < (int)(sizeof(Help) / sizeof(Help[0])); i++) {
-    const int y = MENU_ROW_Y(i);
-    uint8_t pen = st->ink;
-    if (Help[i].heading) {
-      md_draw_fill_rect(MENU_LIST_X, y, MENU_LIST_W, MD_CELL_H, st->ink);
-      pen = st->bg;
-    }
-    text(MENU_TEXT_X, y, pen, Help[i].label);
-    text(HELP_KEYS_X, y, pen, Help[i].keys);
+    if (i > 0 && Help[i][0][0]) row++;
+    text(MENU_TEXT_X, MENU_ROW_Y(row), st->ink, Help[i][0]);
+    text(HELP_KEYS_X, MENU_ROW_Y(row), st->ink, Help[i][1]);
+    row++;
   }
   menu_centred(MENU_ROWS - 1, st->ink, "PRESS ANY KEY");
 }

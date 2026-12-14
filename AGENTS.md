@@ -626,7 +626,7 @@ above the first cartridge, and it opens on that first cartridge. Items:
 (`UI_ITEM_PERF`), `RESET GAME`, `ABOUT`, `HELP`, `EXIT TO GEM`, the first
 two and DITHER listed only where they apply (`ui_shown()`). ABOUT and HELP
 open a page in the same box (`s_page`), which any key or button closes;
-HELP's is a table (`Help[]`) of each pad button and menu action against
+HELP's is a table (`Help[]`) of each pad button, and the menu, against
 its ST controls. Loading a cartridge or closing the menu
 ignores the pad for `PAD_HOLDOFF_US` (200 ms), so the press that picked it
 doesn't also act in the game.
