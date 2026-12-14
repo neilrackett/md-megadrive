@@ -41,6 +41,8 @@ ST or an STE.
   line as it is converted, the same in either mode. The menu over a paused
   game is drawn from the console as it stands, so a raster effect part-way
   down the screen isn't shown while paused.
+- A new **HELP** item lists the controls: the keys, joystick and mouse
+  buttons for each Mega Drive button, and those that work the menu.
 - A new frame's colours go up only once the screen shows it: the ST
   takes the screen address a few lines before the VBL, so a frame flipped
   to just too late for it showed a VBL after its palette, and the next

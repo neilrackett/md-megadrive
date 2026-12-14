@@ -219,8 +219,8 @@ trailing bytes (at most 47) go through the tail block, whose MOVEM register
 list must hold exactly `FBDRV_TAIL_BYTES / 4` longwords (32 B, `d0-d7`, at
 200 lines). `CART_FB_BLIT_LINES` in `cart_shared.h` must match it.
 
-The menu, the About page, the loading screen and the timings overlay are
-drawn by `md_draw.c` (8×8 text, rectangles, text turned to read upwards)
+The menu, the About and Help pages, the loading screen and the timings
+overlay are drawn by `md_draw.c` (8×8 text, rectangles, text turned to read upwards)
 onto each row's pens as the row is converted (`md_draw_target()`, set up by
 `md_video_set_overlay()`), in 320×200 coordinates centred on the rows shown,
 so they work the same in both modes. With no cartridge running
@@ -466,7 +466,7 @@ The ROM3 windows the m68k reports through (`$FB0000+`, read, never written):
 ### RP2040 side (`rp/src/`)
 - `main.c` — only sets clock/voltage, calls `gconfig_init` (global config) then `aconfig_init` (per-app config), and hands off to `emul_start()`. If config init fails it jumps to the **Booster** app via `reset_jump_to_booster()` to bootstrap. **Don't add features to `main.c`** — put them in `emul.c` or a new module.
 - `emul.c` / `emul.h` — the application's entry point: erase + copy firmware to RAM, init IKBD and Xpad receivers, romemul, commemul and the framebuffer hand-off, mount SD, configure SELECT, `megadrive_init()`, then loop `{ikbd_clear_command(); fb_pump_rom3(); ikbd_pump(); drain key events → megadrive_handle_key(); megadrive_poll();}`. A `cart_check()` canary logs (debug builds) if anything writes over the start of the cartridge image.
-- `megadrive.c` / `megadrive.h` — **the Mega Drive front-end and the app's primary source file.** Cartridge list and loader, the menu and About page, input mapping, frame pacing and `run_frame()`. See "Mega Drive emulator" below.
+- `megadrive.c` / `megadrive.h` — **the Mega Drive front-end and the app's primary source file.** Cartridge list and loader, the menu with its About and Help pages, input mapping, frame pacing and `run_frame()`. See "Mega Drive emulator" below.
 - `md_video.c` / `md_video.h` — the frame's 16 colours and their dither, or its 64 pens; the per-line conversion (`md_video_line()`, RAM-resident) in either mode, with the overlay drawn onto the row's pens; and the frame's end (`md_video_frame_end()`), which publishes it.
 - `md_c2p_asm.S` — `md_c2p(dst, src, src_end)`, the Thumb chunky-to-planar worker (from MD/Lynx's `fb_c2p_half`), in `.time_critical` RAM.
 - `md_draw.c` / `md_draw.h` — `md_draw_put_row()`, a converted 16-colour line into the cart framebuffer's chunk-reversed layout, and the overlay drawing onto one row of pens at a time (`md_draw_target()`): fill, text (8×8 `font8x8.h`, instantiated here only) and upward text for the menu.
@@ -623,8 +623,11 @@ settings on top and cartridges below: `sel_to_row()` is a plain
 with EXIT TO GEM heading the list and the first item shown immediately
 above the first cartridge, and it opens on that first cartridge. Items:
 `UI_ITEM_TT_SPEAKER`, `OVERSCAN`, `SOUND`, `DITHER`, `TIMINGS`
-(`UI_ITEM_PERF`), `RESET GAME`, `ABOUT`, `EXIT TO GEM`, the first two and
-DITHER listed only where they apply (`ui_shown()`). Loading a cartridge or closing the menu
+(`UI_ITEM_PERF`), `RESET GAME`, `ABOUT`, `HELP`, `EXIT TO GEM`, the first
+two and DITHER listed only where they apply (`ui_shown()`). ABOUT and HELP
+open a page in the same box (`s_page`), which any key or button closes;
+HELP's is a table (`Help[]`) of each pad button and menu action against
+its ST controls. Loading a cartridge or closing the menu
 ignores the pad for `PAD_HOLDOFF_US` (200 ms), so the press that picked it
 doesn't also act in the game.
 

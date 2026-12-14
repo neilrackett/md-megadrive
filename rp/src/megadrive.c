@@ -170,7 +170,11 @@ static uint32_t s_frame_us;  /* one emulated frame, in real time */
 static uint32_t s_due;       /* when the next frame is due */
 
 static bool s_menu_active = true;
-static bool s_about_active;
+/* The pages an item opens in the menu's box, closed by any key. */
+#define PAGE_NONE 0
+#define PAGE_ABOUT 1
+#define PAGE_HELP 2
+static int s_page;           /* the page over the menu, if any */
 static int s_selected;       /* >= 0 game, < 0 settings item */
 static uint32_t s_menu_left_us;
 static const char *s_loading_name; /* the cartridge draw_loading() shows */
@@ -468,7 +472,7 @@ static void load_game(int index) {
   start_cartridge();
   s_loaded = true;
   s_menu_active = false;
-  s_about_active = false;
+  s_page = PAGE_NONE;
   s_menu_left_us = time_us_32();
   s_key_pad = 0;
   s_key_latch = 0;
@@ -485,8 +489,9 @@ static void load_game(int index) {
 #define UI_ITEM_PERF 4
 #define UI_ITEM_RESET 5
 #define UI_ITEM_ABOUT 6
-#define UI_ITEM_EXIT 7
-#define UI_ITEM_COUNT 8
+#define UI_ITEM_HELP 7
+#define UI_ITEM_EXIT 8
+#define UI_ITEM_COUNT 9
 
 /* Not every item is there on every machine: TT SPEAKER only once the m68k
  * has reported a TT, OVERSCAN only on an ST or an STE that can open its
@@ -527,6 +532,7 @@ static const char *settings_label(int item) {
     case UI_ITEM_PERF: return "TIMINGS";
     case UI_ITEM_RESET: return "RESET GAME";
     case UI_ITEM_ABOUT: return "ABOUT";
+    case UI_ITEM_HELP: return "HELP";
     case UI_ITEM_EXIT: return "EXIT TO GEM";
     default: return "";
   }
@@ -591,7 +597,7 @@ static void ui_adjust(int dir) {
 
 static void close_menu(void) {
   s_menu_active = false;
-  s_about_active = false;
+  s_page = PAGE_NONE;
   s_menu_left_us = time_us_32();
   s_key_pad = 0;
   s_key_latch = 0;
@@ -610,7 +616,8 @@ static void ui_select(void) {
         close_menu();
       }
       break;
-    case UI_ITEM_ABOUT: s_about_active = true; break;
+    case UI_ITEM_ABOUT: s_page = PAGE_ABOUT; break;
+    case UI_ITEM_HELP: s_page = PAGE_HELP; break;
     case UI_ITEM_EXIT: {
       /* The main loop re-arms the command slot every pass (emul.c), and
        * a pass here is far shorter than a frame, so hold the request
@@ -766,18 +773,62 @@ static void draw_about(const struct menu_style *st) {
   menu_centred(MENU_ROWS - 1, st->ink, "PRESS ANY KEY");
 }
 
-/* The menu or the About page, drawn onto each row of the box. Over a
- * game it borrows two of the picture's pens (md_video_overlay_pens()): the
+/* The Help page: what each Mega Drive button, and the menu, is on the
+ * ST. A row with no label carries on the one above; a heading is drawn
+ * in inverse, like the selection bar. */
+struct help_row {
+  bool heading;
+  const char *label;
+  const char *keys;
+};
+
+static const struct help_row Help[] = {
+    {true, "MEGA DRIVE", "ATARI ST"},
+    {false, "D-PAD", "CURSOR KEYS"},
+    {false, "", "JOYSTICK IN PORT 1"},
+    {false, "A", "Z / CONTROL / INSERT"},
+    {false, "B", "X / SPACE / ALTERNATE"},
+    {false, "", "FIRE / RIGHT MOUSE BUTTON"},
+    {false, "C", "C / SHIFT / CLR HOME"},
+    {false, "", "LEFT MOUSE BUTTON"},
+    {false, "START", "RETURN / ENTER / P"},
+    {false, "MENU", "ESC"},
+    {true, "IN THE MENU", ""},
+    {false, "CHOOSE", "UP / DOWN"},
+    {false, "CHANGE", "LEFT / RIGHT"},
+    {false, "SELECT", "RETURN / FIRE"},
+};
+
+static void draw_help(const struct menu_style *st) {
+  draw_box(st, false, false);
+  for (int i = 0; i < (int)(sizeof(Help) / sizeof(Help[0])); i++) {
+    const int y = MENU_ROW_Y(i);
+    uint8_t pen = st->ink;
+    if (Help[i].heading) {
+      md_draw_fill_rect(MENU_LIST_X, y, MENU_LIST_W, MD_CELL_H, st->ink);
+      pen = st->bg;
+    }
+    text(MENU_TEXT_X, y, pen, Help[i].label);
+    md_draw_text(MENU_TEXT_R, y, pen, Help[i].keys, FONT_ALIGN_RIGHT);
+  }
+  menu_centred(MENU_ROWS - 1, st->ink, "PRESS ANY KEY");
+}
+
+/* The menu or a page, drawn onto each row of the box. Over a game it
+ * borrows two of the picture's pens (md_video_overlay_pens()): the
  * darkest for the box, the lightest for the text. */
 static void draw_overlay(void) {
   const struct menu_style st = menu_style_now();
-  if (s_about_active) draw_about(&st);
-  else draw_menu(&st);
+  switch (s_page) {
+    case PAGE_ABOUT: draw_about(&st); break;
+    case PAGE_HELP: draw_help(&st); break;
+    default: draw_menu(&st); break;
+  }
 }
 
 static void open_menu(void) {
   s_menu_active = true;
-  s_about_active = false;
+  s_page = PAGE_NONE;
 }
 
 static void toggle_menu(void) {
@@ -851,8 +902,8 @@ void megadrive_handle_key(const ikbd_key_event_t *k) {
   const uint8_t sc = k->scancode;
   const bool press = k->is_press;
 
-  if (s_about_active) {
-    if (press) s_about_active = false;
+  if (s_page) {
+    if (press) s_page = PAGE_NONE;
     return;
   }
   if (sc == SC_ESC) {
@@ -891,8 +942,8 @@ static void drive_menu_from_pad(void) {
   const uint8_t nav = (uint8_t)(pad_state() & MENU_NAV);
   const uint8_t edge = (uint8_t)(nav & ~prev);
   prev = nav;
-  if (s_about_active) {
-    if (edge) s_about_active = false;
+  if (s_page) {
+    if (edge) s_page = PAGE_NONE;
     return;
   }
   if (edge & MD_UP) ui_move(-1);
@@ -906,7 +957,7 @@ static void poll_xpad_menu_toggle(void) {
   static bool prev;
   uint16_t xb = 0;
   const bool now = xpadin_get(&xb) && (xb & (XPAD_SELECT | XPAD_MODE)) != 0u;
-  if (now && !prev && !s_about_active) toggle_menu();
+  if (now && !prev && !s_page) toggle_menu();
   prev = now;
 }
 
@@ -1072,7 +1123,7 @@ static void render_paused(void) {
   md_video_frame_end();
 }
 
-/* The menu or About page: over the paused game, or on a clear screen. */
+/* The menu or a page: over the paused game, or on a clear screen. */
 static void show_menu(void) {
   md_sound_frame(false);
   if (!fb_frame_acquire()) return;
@@ -1084,10 +1135,10 @@ static void show_menu(void) {
 void megadrive_poll(void) {
   publish_settings();
   poll_xpad_menu_toggle();
-  if (s_menu_active || s_about_active || !s_loaded) {
+  if (s_menu_active || s_page || !s_loaded) {
     drive_menu_from_pad();
     /* drive_menu_from_pad() may just have loaded a game. */
-    if (s_menu_active || s_about_active || !s_loaded) {
+    if (s_menu_active || s_page || !s_loaded) {
       show_menu();
       return;
     }
