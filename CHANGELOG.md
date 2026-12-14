@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.2.0 (2026-12-14)
+## v0.9.0-beta.1 (2026-12-14)
 
 256 colours on a TT or a Falcon, the Falcon supported, and overscan on an
 ST or an STE.
