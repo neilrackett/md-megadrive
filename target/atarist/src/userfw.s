@@ -777,7 +777,14 @@ userfw:
     bne.s   .new8
     tst.b   UFW8_ACTIVE
     bne.s   .rows8
-    ; Between frames: the speaker, and the screen mode.
+    ; Between frames: the speaker, and the screen mode, once a VBL
+    ; (userfw_vbl clears the flag). The spin itself is branches only:
+    ; EmuMD's Hatari makes each return into the cartridge on a 68030 a
+    ; slow lookup, and a call or two every pass slowed a TT to a few
+    ; VBLs a second there.
+    tst.w   UFW_VBL_FLAG.w
+    bne.s   .loop8
+    move.w  #-1, UFW_VBL_FLAG.w
     bsr     spk_update
     bsr     check_mode
     bra     .vbl_loop                     ; back here unless now 16 colours
