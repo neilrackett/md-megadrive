@@ -5,7 +5,7 @@
 256 colours on a TT or a Falcon, the Falcon supported, and overscan on an
 ST or an STE.
 
-- On a TT or a Falcon the game is shown in 256 colours by default: TT Low,
+- On a TT or a Falcon the game is always shown in 256 colours: TT Low,
   or the Falcon's 8-plane mode. Every colour the console has on screen gets
   a pen of its own, so the picture is exact, with no dithering, and all 224
   lines are shown on a TT or a Falcon on VGA (200 on a Falcon's RGB or TV
@@ -14,8 +14,7 @@ ST or an STE.
   colours at once. A frame is bigger than the framebuffer, so it is
   streamed through it as a ring of lines, which the TT or Falcon copies as
   soon as each is drawn.
-- A new **COLOURS** setting switches between 256 and the ST's 16, there and
-  then. **DITHER** is only listed in 16 colours, and is now off by default:
+- **DITHER** is only listed in 16 colours, and is now off by default:
   each colour is shown as the nearest of the frame's 16, which keeps small
   sprites clean where a dither speckled them.
 - In 16 colours the sprites count four times over when the frame's
@@ -30,17 +29,22 @@ ST or an STE.
   shows a TT's new frame for a VBL with the last one's colours, Sonic's
   title-screen clouds flickered.
 - A new **OVERSCAN** setting, on an ST, STE, MegaST or MegaSTE with 1 MB
-  or more: **TOP** opens the top border, for 228 lines, so all 224 of a
-  game's are shown in 16 colours. Timer A switches the screen to 60 Hz and
-  back each frame, timed by the hardware rather than by counting cycles; a
-  frame it is too late for keeps its top border. It's off by default until
-  it's been tried on real hardware, and 25 frames a second is its best.
+  or more: turned on, it opens the top border, for 228 lines, so all 224
+  of a game's are shown in 16 colours. Timer A switches the screen to
+  60 Hz and back each frame, timed by the hardware rather than by counting
+  cycles; a frame it is too late for keeps its top border. It's off by
+  default until it's been tried on real hardware, and 25 frames a second
+  is its best.
 - The Falcon: its screen mode is set through TOS and put back on exit, and
   the About page says when it is one.
 - The menu, the loading screen and the timings overlay are drawn onto each
   line as it is converted, the same in either mode. The menu over a paused
   game is drawn from the console as it stands, so a raster effect part-way
   down the screen isn't shown while paused.
+- A new frame's colours go up only once the screen shows it: the ST
+  takes the screen address a few lines before the VBL, so a frame flipped
+  to just too late for it showed a VBL after its palette, and the next
+  frame could be copied into the page still on screen.
 - The timings' EMU figure leaves out time spent waiting for the TT or
   Falcon to take lines.
 - The VBL handler, rather than the loop, writes the YM and sends the

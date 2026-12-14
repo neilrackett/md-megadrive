@@ -179,7 +179,6 @@ static uint32_t s_sound = 1;
 static uint32_t s_dither = 0;
 static uint32_t s_show_perf;
 static uint32_t s_tt_speaker;
-static uint32_t s_colours16; /* 16 colours even where 256 are possible */
 static uint32_t s_overscan;  /* an ST's top border open, where it can be */
 
 static uint8_t s_key_pad;   /* MD_* held on the keyboard */
@@ -230,11 +229,10 @@ static void text_centred_row(int row, uint8_t pen, const char *s) {
 
 /* The menu's settings the m68k acts on: the TT speaker, at its next VBL
  * (userfw.s acts only on a TT, and only when the value changes), and the
- * colours and the overscan, between frames. */
+ * overscan, between frames. */
 static void publish_settings(void) {
   uint8_t *cart = (uint8_t *)&__rom_in_ram_start__;
   *(volatile uint16_t *)(cart + CART_SPEAKER_OFFSET) = (uint16_t)(s_tt_speaker != 0);
-  *(volatile uint16_t *)(cart + CART_COLOURS_OFFSET) = (uint16_t)(s_colours16 != 0);
   *(volatile uint16_t *)(cart + CART_OVERSCAN_OFFSET) = (uint16_t)(s_overscan != 0);
 }
 
@@ -481,29 +479,26 @@ static void load_game(int index) {
 /* ================================= Menu ================================== */
 
 #define UI_ITEM_TT_SPEAKER 0
-#define UI_ITEM_COLOURS 1
-#define UI_ITEM_OVERSCAN 2
-#define UI_ITEM_SOUND 3
-#define UI_ITEM_DITHER 4
-#define UI_ITEM_PERF 5
-#define UI_ITEM_RESET 6
-#define UI_ITEM_ABOUT 7
-#define UI_ITEM_EXIT 8
-#define UI_ITEM_COUNT 9
+#define UI_ITEM_OVERSCAN 1
+#define UI_ITEM_SOUND 2
+#define UI_ITEM_DITHER 3
+#define UI_ITEM_PERF 4
+#define UI_ITEM_RESET 5
+#define UI_ITEM_ABOUT 6
+#define UI_ITEM_EXIT 7
+#define UI_ITEM_COUNT 8
 
 /* Not every item is there on every machine: TT SPEAKER only once the m68k
- * has reported a TT, COLOURS only where 256 colours are possible, OVERSCAN
- * only on an ST or an STE that can open its top border, and DITHER only in
- * 16 colours (with 256 there is nothing to dither). A
- * selection < 0 (-1 being the row next to the cartridges) is the
- * (-sel)th item shown, counting up from UI_ITEM_TT_SPEAKER. COLOURS sits
- * below DITHER, so switching it leaves the selection where it was. */
+ * has reported a TT, OVERSCAN only on an ST or an STE that can open its
+ * top border, and DITHER only in 16 colours: a TT or a Falcon is always
+ * in 256, with nothing to dither. A selection < 0 (-1 being the row next
+ * to the cartridges) is the (-sel)th item shown, counting up from
+ * UI_ITEM_TT_SPEAKER. */
 static bool ui_shown(int item) {
   switch (item) {
     case UI_ITEM_TT_SPEAKER: return is_tt();
-    case UI_ITEM_COLOURS: return can_256();
     case UI_ITEM_OVERSCAN: return can_overscan();
-    case UI_ITEM_DITHER: return !can_256() || s_colours16;
+    case UI_ITEM_DITHER: return !can_256();
     default: return true;
   }
 }
@@ -526,7 +521,6 @@ static const char *const OnOff[2] = {"OFF", "ON"};
 static const char *settings_label(int item) {
   switch (item) {
     case UI_ITEM_TT_SPEAKER: return "TT SPEAKER";
-    case UI_ITEM_COLOURS: return "COLOURS";
     case UI_ITEM_OVERSCAN: return "OVERSCAN";
     case UI_ITEM_SOUND: return "SOUND";
     case UI_ITEM_DITHER: return "DITHER";
@@ -541,8 +535,7 @@ static const char *settings_label(int item) {
 static const char *settings_value(int item) {
   switch (item) {
     case UI_ITEM_TT_SPEAKER: return OnOff[s_tt_speaker ? 1 : 0];
-    case UI_ITEM_COLOURS: return s_colours16 ? "16" : "256";
-    case UI_ITEM_OVERSCAN: return s_overscan ? "TOP" : "OFF";
+    case UI_ITEM_OVERSCAN: return OnOff[s_overscan ? 1 : 0];
     case UI_ITEM_SOUND: return OnOff[s_sound ? 1 : 0];
     case UI_ITEM_DITHER: return OnOff[s_dither ? 1 : 0];
     case UI_ITEM_PERF: return OnOff[s_show_perf ? 1 : 0];
@@ -585,7 +578,6 @@ static void ui_adjust(int dir) {
   const uint32_t on = dir > 0;
   switch (sel_to_item(s_selected)) {
     case UI_ITEM_TT_SPEAKER: s_tt_speaker = on; break;
-    case UI_ITEM_COLOURS: s_colours16 = !on; break;
     case UI_ITEM_OVERSCAN: s_overscan = on; break;
     case UI_ITEM_SOUND: s_sound = on; break;
     case UI_ITEM_DITHER:
@@ -696,7 +688,7 @@ static void draw_box(const struct menu_style *st, bool more_above,
 }
 
 static void draw_menu(const struct menu_style *st) {
-  /* An item may have gone (DITHER, when COLOURS is switched to 256). */
+  /* An item may have gone (DITHER, once the m68k reports 256 colours). */
   if (s_selected < -ui_item_count()) s_selected = -ui_item_count();
   const int total = menu_rows_total();
   int first = sel_to_row(s_selected) - MENU_ROWS / 2;

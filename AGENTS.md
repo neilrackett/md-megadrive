@@ -48,10 +48,10 @@ while also handling SD card I/O, keyboard/joystick input and sound.
   default), converted to ST bitplanes and
   written straight into the cartridge framebuffer as the VDP draws it. 224
   lines are cropped to the middle 200; an H32 (256-pixel) screen is centred.
-  On a TT or a Falcon the default is **256 colours** instead: TT Low or the
+  A TT or a Falcon is always in **256 colours** instead: TT Low or the
   Falcon's 8-plane mode, every console colour a pen of its own (64 at most,
   so six planes cross the bus), undithered, and 224 lines where the screen
-  has them (a TT, a Falcon on VGA). The menu's **COLOURS** setting switches.
+  has them (a TT, a Falcon on VGA).
   On an ST or an STE with 1 MB, the menu's **OVERSCAN** (off by default)
   opens the top border instead, for 228 lines in 16 colours: all 224.
 - **Frame rate**: the m68k needs ~18 ms of a 20 ms VBL to copy a frame, and
@@ -195,9 +195,18 @@ ST double-buffers on its own side. A frame passes through it like this:
    walks back to the page start. Pure 68000, no blitter, the same code on
    every machine.
 5. **The m68k flips and acknowledges.** It copies the palette into RAM
-   (`UFW_PEND_PAL`), then, at IPL 7, writes the new page's base and sets
-   `UFW_PAL_PENDING`; the VBL handler applies the palette at the VBL that
-   latches the base, so picture and colours change together. It then reads
+   (`UFW_PEND_PAL`), then, at IPL 7, writes the new page's base, sets
+   `UFW_PAL_PENDING` and makes the other page `UFW_SCREEN_PAGE`; the VBL
+   handler applies the palette at the VBL that shows the new page, so
+   picture and colours change together. The shifter takes the base into
+   the video counter at line 310 (50 Hz), a few lines before the VBL, so a
+   flip between the two goes up a frame later: the handler holds the
+   palette while the counter (`$FFFF8205/07`) is still in the other page,
+   told apart by the upper page's start, as the pages are adjacent. It
+   holds it once only, so a machine whose counter says otherwise costs a
+   VBL rather than stalling the loop, which takes no new frame while
+   `UFW_PAL_PENDING` is set: the page it would write could still be on
+   screen. It then reads
    `FRAMEACK_WINDOW_BASE + (counter & $FF)` ($FB84xx), which is the RP's
    acknowledgement (`CART_FRAME_ACK_WINDOW`), and the framebuffer is the
    RP's again. Pages are `$70000` and `$78000`. Before copying, the m68k
@@ -219,9 +228,9 @@ so they work the same in both modes. With no cartridge running
 
 #### 256 colours (TT and Falcon)
 
-Where the m68k reports a 256-colour screen it can use (`FB_CAPS_256`) and
-the menu's **COLOURS** is 256 (`CART_COLOURS_OFFSET`, `$FA4014`, zero, the
-erased state, being 256), the frame is six planes of 64 pens, 240 bytes a
+Where the m68k reports a 256-colour screen it can use (`FB_CAPS_256`: a TT
+or a Falcon, which are always in 256 colours; there is no 16-colour mode
+for them), the frame is six planes of 64 pens, 240 bytes a
 row in plane-word order (20 groups of six words, leftmost pixel in bit 15),
 224 rows on a TT or a Falcon on VGA and 200 on a Falcon RGB/TV screen. That
 is more than the framebuffer, so the framebuffer is a ring of
@@ -271,19 +280,19 @@ pages are `UFW8_PAGE_A` (`$78000`) and the one after it, 153,600 bytes each
 on a TT and 76,800 / 64,000 on a Falcon VGA / RGB, and the boot only offers
 256 colours where both fit below the copied boot code (`UFW_BOOT_AREA`
 under `_v_bas_ad`), which is why page A is not higher: Hatari's 1 MB Falcon
-has its screen at `$A5F00`. Switching clears both pages (planes 6 and 7
-are never written again) and blacks the palette. A TT switches with
-`TT_SHIFT` (`$FFFF8262`, `$0700` for TT Low, put back to the saved value
-for 16); a Falcon with XBIOS `VsetMode` (`falcon_vsetmode`, which briefly
-gives TOS its VBL vector back so the call can wait for its own VBLs),
-`BPS8|VGA|VERTFLAG` on VGA and `BPS8` with TOS's PAL bit on RGB/TV, and
-the boot's own 16-colour mode to go back. The exit to GEM restores the
-16-colour mode first.
+has its screen at `$A5F00`. The switch, once at boot, clears both pages
+(planes 6 and 7 are never written again) and blacks the palette. A TT
+switches with `TT_SHIFT` (`$FFFF8262`, `$0700` for TT Low); a Falcon with
+XBIOS `VsetMode` (`falcon_vsetmode`, which briefly gives TOS its VBL vector
+back so the call can wait for its own VBLs), `BPS8|VGA|VERTFLAG` on VGA and
+`BPS8` with TOS's PAL bit on RGB/TV. The exit to GEM puts back the
+16-colour mode main.s left (`UFW_MODE16`: the saved `TT_SHIFT`, or the
+Falcon's `VsetMode`) first.
 
 #### Overscan (an ST's top border)
 
 Where the m68k reports it can open the top border (`FB_CAPS_OVERSCAN`: an
-ST or an STE, `_VDO` below 2, with 1 MB) and the menu's **OVERSCAN** is TOP
+ST or an STE, `_VDO` below 2, with 1 MB) and the menu's **OVERSCAN** is ON
 (`CART_OVERSCAN_OFFSET`, `$FA4016`, zero being off), the screen
 (`FB_MODE_OVERSCAN`) is ST Low with 228 lines, and a frame is 224 rows of
 16 colours, 160 bytes each in the ST's own order, streamed as a 256-colour
@@ -409,9 +418,8 @@ TT by MD/Lynx. Hatari doesn't emulate the speaker, so only hardware can tell.
   3); 3–5, the screen now (`fb_display_mode()`: `FB_MODE_16`, `_TT`,
   `_FALCON_VGA`, `_FALCON_RGB`, `_OVERSCAN`); 6, 256 colours possible; 7,
   overscan possible.
-- `ui_shown()` decides which items are listed: TT SPEAKER on a TT, COLOURS
-  where 256 colours are possible, OVERSCAN where overscan is, DITHER unless
-  the screen is in 256.
+- `ui_shown()` decides which items are listed: TT SPEAKER on a TT,
+  OVERSCAN where overscan is possible, DITHER where 256 colours are not.
   `ui_item_count()` / `sel_to_item()` map selections to the items shown.
 - The RP writes the setting every pass of the main loop
   (`publish_settings()`) to `CART_SPEAKER_OFFSET` (`$FA4010`,
@@ -438,7 +446,7 @@ The Atari ST sees a 64 KB window at `$FA0000`–`$FAFFFF` (mirrored RP-side at `
 | `$FA4000` | `CMD_MAGIC_SENTINEL_ADDR` | 4 B | RP→m68k command word (`CMD_NOP`, `CMD_RESET`, `CMD_BOOT_GEM`, `CMD_START`). |
 | `$FA4004` | (reserved) | 8 B | Former RANDOM_TOKEN / RANDOM_TOKEN_SEED slots from the TPROTOCOL handshake; unused since that handshake was removed. |
 | `$FA400C` | `FB_FRAME_COUNTER_ADDR` | 4 B | Bumped by the RP last when it publishes a frame; the m68k copies only when it changes. |
-| `$FA4010` | `SHARED_VARIABLES` | 240 B | 60 × 4 B indexed slots. **Not free: slot 0 is the TT speaker word (`CART_SPEAKER_OFFSET` / `SPEAKER_ADDR`), slot 1 the COLOURS word (`CART_COLOURS_OFFSET` / `COLOURS_ADDR`, `$FA4014`: 0 = 256, 1 = 16) and the OVERSCAN word (`CART_OVERSCAN_OFFSET` / `OVERSCAN_ADDR`, `$FA4016`: 0 = off, 1 = top), slot 2 the frame format and rows ready (`CART_FRAME_FORMAT_OFFSET` / `FRAME_FORMAT_ADDR` `$FA4018`, `CART_ROWS_READY_OFFSET` / `ROWS_READY_ADDR` `$FA401A`), and slots 12–19 the palette below.** The other 49 slots are free for apps. |
+| `$FA4010` | `SHARED_VARIABLES` | 240 B | 60 × 4 B indexed slots. **Not free: slot 0 is the TT speaker word (`CART_SPEAKER_OFFSET` / `SPEAKER_ADDR`), slot 1 the OVERSCAN word (`CART_OVERSCAN_OFFSET` / `OVERSCAN_ADDR`, `$FA4016`: 0 = off, 1 = on; `$FA4014`, before it, is unused), slot 2 the frame format and rows ready (`CART_FRAME_FORMAT_OFFSET` / `FRAME_FORMAT_ADDR` `$FA4018`, `CART_ROWS_READY_OFFSET` / `ROWS_READY_ADDR` `$FA401A`), and slots 12–19 the palette below.** The other 49 slots are free for apps. |
 | `$FA4040` | `PALETTE` (`CART_PALETTE_OFFSET` / `PALETTE_ADDR`) | 32 B | The published frame's 16 ST colour words, inside `SHARED_VARIABLES` slots 12–19. The m68k latches them with the frame and applies them at the VBL that shows it. |
 | `$FA4100` | `YM_REGS_ADDR` (`CART_YM_REGS_OFFSET`) | 1024 B | YM2149 registers 0..10, written to the YM by the m68k every VBL; 12 bytes used, the rest of the template's audio buffer is spare but for the palette below. |
 | `$FA4300` | `PAL8_ADDR` (`CART_PAL8_OFFSET`) | 256 B | A 256-colour frame's 64 colours: TT words or Falcon longs. |
@@ -614,8 +622,8 @@ settings on top and cartridges below: `sel_to_row()` is a plain
 `+ ui_item_count()` offset, so the settings land in reverse declaration order
 with EXIT TO GEM heading the list and the first item shown immediately
 above the first cartridge, and it opens on that first cartridge. Items:
-`UI_ITEM_TT_SPEAKER`, `COLOURS`, `OVERSCAN`, `SOUND`, `DITHER`, `TIMINGS`
-(`UI_ITEM_PERF`), `RESET GAME`, `ABOUT`, `EXIT TO GEM`, the first three and
+`UI_ITEM_TT_SPEAKER`, `OVERSCAN`, `SOUND`, `DITHER`, `TIMINGS`
+(`UI_ITEM_PERF`), `RESET GAME`, `ABOUT`, `EXIT TO GEM`, the first two and
 DITHER listed only where they apply (`ui_shown()`). Loading a cartridge or closing the menu
 ignores the pad for `PAD_HOLDOFF_US` (200 ms), so the press that picked it
 doesn't also act in the game.

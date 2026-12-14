@@ -39,10 +39,9 @@ ROM4_ADDR			equ $FA0000
 ;   $FA4008  RANDOM_TOKEN_SEED_ADDR	4 B  (legacy; as above)
 ;   $FA400C  FB_FRAME_COUNTER_ADDR	4 B
 ;   $FA4010  SHARED_VARIABLES		240 B (60 x 4-byte slots. Slots 0..2 hold
-;					      the TT speaker, COLOURS and
-;					      OVERSCAN settings and the
-;					      frame's format (userfw.s
-;					      SPEAKER_ADDR, COLOURS_ADDR,
+;					      the TT speaker and OVERSCAN
+;					      settings and the frame's
+;					      format (userfw.s SPEAKER_ADDR,
 ;					      OVERSCAN_ADDR, FRAME_FORMAT_ADDR,
 ;					      ROWS_READY_ADDR) and slots
 ;					      12..19 PALETTE_ADDR below; the

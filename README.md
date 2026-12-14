@@ -52,9 +52,7 @@ The settings sit above the cartridge list:
 - **About** shows the version, the credits and whether the cartridge is running as a PAL or an NTSC console.
 - **Exit to GEM** quits back to the desktop.
 
-On a TT or a Falcon, **Colours** chooses between 256, the default, and the ST's 16, which you might want for speed; the screen changes as soon as you pick.
-
-On an ST, STE, MegaST or MegaSTE with 1 MB or more, **Overscan** set to **Top** opens the top border, so the picture starts 29 lines higher and the screen has room for all 224 of a game's lines. It's off by default, as it's still being tried out on real hardware: if your monitor can't show that far up, or the picture ever jumps for a frame, turn it off again. The screen goes back to how TOS had it when you exit.
+On an ST, STE, MegaST or MegaSTE with 1 MB or more, **Overscan** turned on opens the top border, so the picture starts 29 lines higher and the screen has room for all 224 of a game's lines. It's off by default, as it's still being tried out on real hardware: if your monitor can't show that far up, or the picture ever jumps for a frame, turn it off again. The screen goes back to how TOS had it when you exit.
 
 On a TT, a **TT speaker** setting turns the TT's internal speaker on or off (off by default); it goes back to how TOS had it when you exit.
 

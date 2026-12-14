@@ -50,16 +50,15 @@
  *                                        previous iteration)
  *   $FA4010  SHARED_VARIABLES    240 B  (60 indexed 4-byte slots.
  *                                        Slots 0..2 hold SPEAKER,
- *                                        COLOURS, OVERSCAN and the
- *                                        frame's format, slots 12..19
+ *                                        OVERSCAN and the frame's
+ *                                        format, slots 12..19
  *                                        PALETTE,
  *                                        below -- the other 49 slots
  *                                        are app-free.)
  *   $FA4010    SPEAKER             2 B  (slot 0; TT internal speaker
  *                                        on/off, see
  *                                        CART_SPEAKER_OFFSET)
- *   $FA4014    COLOURS             2 B  (slot 1; 256 or 16 colours,
- *                                        see CART_COLOURS_OFFSET)
+ *   $FA4014    (reserved)          2 B  (slot 1; was COLOURS)
  *   $FA4016    OVERSCAN            2 B  (slot 1; an ST's top border,
  *                                        see CART_OVERSCAN_OFFSET)
  *   $FA4018    FRAME_FORMAT        2 B  (slot 2; 16 colours, six
@@ -97,20 +96,13 @@
  * SPEAKER_ADDR in userfw.s. */
 #define CART_SPEAKER_OFFSET              CART_SHARED_VARIABLES_OFFSET  /* $4010 */
 
-/* Colours (SHARED_VARIABLES slot 1, $FA4014): one word, the menu's COLOURS
- * setting, published by the RP every pass of its loop: 0 = 256 colours
- * where the ST has them (a TT or a Falcon), 1 = 16 colours. Zero, as the
- * erased region starts, is the default. The m68k puts its screen in that
- * mode between frames (check_mode in userfw.s) and reports the mode it is
- * in; the RP draws in whatever the report says. Must match COLOURS_ADDR
- * in userfw.s. */
-#define CART_COLOURS_OFFSET              (CART_SHARED_VARIABLES_OFFSET + 4)  /* $4014 */
-
-/* Overscan ($FA4016, the second word of slot 1): the menu's OVERSCAN
- * setting, published with COLOURS: 0 = off, 1 = the top border open
- * where the ST can (see "Overscan" below). Zero, as the erased region
- * starts, is off, the default. The m68k switches between frames as for
- * COLOURS. Must match OVERSCAN_ADDR in userfw.s. */
+/* Overscan ($FA4016, the second word of slot 1; the first is unused):
+ * the menu's OVERSCAN setting, published by the RP every pass of its
+ * loop: 0 = off, 1 = the top border open where the ST can (see "Overscan"
+ * below). Zero, as the erased region starts, is off, the default. The
+ * m68k puts its screen in that mode between frames (check_mode in
+ * userfw.s) and reports the mode it is in; the RP draws in whatever the
+ * report says. Must match OVERSCAN_ADDR in userfw.s. */
 #define CART_OVERSCAN_OFFSET             (CART_SHARED_VARIABLES_OFFSET + 6)  /* $4016 */
 
 /* The frame's format (SHARED_VARIABLES slot 2, $FA4018): one word, written
