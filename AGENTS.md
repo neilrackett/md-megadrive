@@ -511,10 +511,12 @@ path; 256 colours needs neither the choice nor the dither.
   used is weighted by how many pixels used it (sampled every 4th pixel per
   line into a 64-bin histogram), with the backdrop always in. A sprite's
   pixel (the VDP sets `PIXATTR_SPRITE` in the line buffer) counts
-  `SPRITE_WEIGHT` (8) times: measured against the exact colours, that more
-  than halves the error on a character such as Sonic, at a cost to the
-  scenery (the frame as a whole 20–80% further off). ×4 is the gentler
-  balance; below that the hysteresis mostly keeps the old palette. If 16 or fewer
+  `SPRITE_WEIGHT` (4) times: measured against the exact colours, that
+  cuts the error on a character such as Sonic by 10–55% (most where it is
+  large), for a frame as a whole at most ~20% further off (closer, in
+  Green Hill). ×8 gets Sonic
+  nearly exact but costs the scenery up to 80% where a sprite is large;
+  below ×4 the hysteresis mostly keeps the old palette. If 16 or fewer
   distinct colours remain they are used exactly; otherwise a weighted
   farthest-point pick spreads the 16 over them. The old palette is kept
   (hysteresis) unless the new one is clearly better (`e_old <= e_new +

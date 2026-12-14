@@ -47,10 +47,12 @@ extern void md_c2p(uint16_t *dst, const uint8_t *src, const uint8_t *src_end);
 /* 16 colours: a sprite pixel counts this many times over when the
  * palette is chosen. The characters are small next to the scenery and
  * would otherwise lose their colours to it (Sonic his blue and his red
- * shoes). Measured against the exact colours, x8 more than halves the
- * error on Sonic, at a cost to the scenery: the frame as a whole is
- * 20-80% further off, most where a sprite is large. */
-#define SPRITE_WEIGHT 8u
+ * shoes). Measured against the exact colours, x4 cuts the error on
+ * Sonic by 10-55% (most where he is large) for a frame as a whole at
+ * most about 20% further off, and in Green Hill closer. x8 gets Sonic
+ * nearly exact but costs the scenery up to 80% where a sprite is large;
+ * below x4 the palette's hysteresis mostly keeps the old choice. */
+#define SPRITE_WEIGHT 4u
 
 /* ------------------------------------------------------------------ */
 /* State                                                              */

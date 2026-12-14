@@ -17,7 +17,7 @@
   then. **DITHER** is only listed in 16 colours, and is now off by default:
   each colour is shown as the nearest of the frame's 16, which keeps small
   sprites clean where a dither speckled them.
-- In 16 colours the sprites count eight times over when the frame's
+- In 16 colours the sprites count four times over when the frame's
   colours are chosen, so the characters keep theirs (Sonic his blue and
   red shoes) at some cost to the scenery.
 - The Falcon: its screen mode is set through TOS and put back on exit, and
