@@ -44,7 +44,8 @@ while also handling SD card I/O, keyboard/joystick input and sound.
   `MD/MegaDrive:`. `Z80.c` is unmodified (its licence asks to be told of
   changes).
 - **Display**: each Mega Drive scanline the ST shows is mapped onto 16
-  colours chosen for that frame, dithered, converted to ST bitplanes and
+  colours chosen for that frame (dithered if DITHER is on; it is off by
+  default), converted to ST bitplanes and
   written straight into the cartridge framebuffer as the VDP draws it. 224
   lines are cropped to the middle 200; an H32 (256-pixel) screen is centred.
   On a TT or a Falcon the default is **256 colours** instead: TT Low or the
@@ -166,7 +167,8 @@ ST double-buffers on its own side. A frame passes through it like this:
    line each, then the line's interrupts). On a frame being drawn, each line
    the ST shows is rendered by the VDP into `md_video`'s line buffer and
    converted at once by `md_video_line()`: VDP colour indices to ST pens
-   through the frame's lookup tables (with the 2×2 ordered dither), the
+   through the frame's lookup tables (with the 2×2 ordered dither when
+   DITHER is on), the
    `md_c2p` Thumb worker (`md_c2p_asm.S`, the multiply-based bit transpose:
    for each 4-pixel uint32 group, plane K's nibble =
    `((q >> K) & 0x01010101) * 0x80402010 >> 28`) to four bitplanes, then
@@ -522,7 +524,9 @@ path; 256 colours needs neither the choice nor the dither.
   expanded into four 64-entry lookup tables (`s_lut[row&1][x&1]`), rebuilt
   only for entries marked dirty — by a CRAM write (`md_cram_changed()`, so a
   mid-frame palette change shows from the next line) or a palette change.
-  `DITHER OFF` maps every colour to its nearest pen.
+  `DITHER OFF`, the default, maps every colour to its nearest pen: a
+  dither of two distant pens shows as a coarse checkerboard at 320 pixels,
+  worst on small sprites, where the nearest pen has about half the error.
 - **Palette words** are 3-bit levels stretched to the STE's four bits (7 →
   15, the extra bit where the STE keeps it), which a plain ST reads as the
   same 3-bit level. Both machines show every Mega Drive colour exactly.

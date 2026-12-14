@@ -176,7 +176,7 @@ static uint32_t s_menu_left_us;
 static const char *s_loading_name; /* the cartridge draw_loading() shows */
 
 static uint32_t s_sound = 1;
-static uint32_t s_dither = 1;
+static uint32_t s_dither = 0;
 static uint32_t s_show_perf;
 static uint32_t s_tt_speaker;
 static uint32_t s_colours16; /* 16 colours even where 256 are possible */

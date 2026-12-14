@@ -10,7 +10,7 @@ MD/MegaDrive turns your Atari ST into a Sega Mega Drive, powered by your Sidecar
 
 The whole console runs on the SidecarT: its 68000, its Z80, the VDP that draws the picture and the PSG that makes the sound. Your ST shows the result and does the listening, from the keyboard, a joystick or the mouse.
 
-The Mega Drive and the ST choose their colours from the same 512, so every colour a game uses is one your ST can show exactly; the catch is that the Mega Drive puts up to 61 on screen at once and the ST only 16. So MD/MegaDrive picks the best 16 for every frame from what's actually being shown, and dithers between them for the rest. The choice is held steady from frame to frame, so the picture doesn't flicker as the game scrolls.
+The Mega Drive and the ST choose their colours from the same 512, so every colour a game uses is one your ST can show exactly; the catch is that the Mega Drive puts up to 61 on screen at once and the ST only 16. So MD/MegaDrive picks the best 16 for every frame from what's actually being shown, and shows every other colour as the nearest of them. The choice is held steady from frame to frame, so the picture doesn't flicker as the game scrolls.
 
 A TT or a Falcon has no such problem: its 256-colour screen has room for every colour the Mega Drive can show at once, so there the picture is exactly what the console would draw, with no dithering at all.
 
@@ -46,7 +46,7 @@ The menu is a box in the middle of the screen, laid out like a MiSTer's on-scree
 The settings sit above the cartridge list:
 
 - **Sound** turns the PSG on or off.
-- **Dither** is on by default; turn it off to see only the 16 colours chosen for each frame, with no patterns between them. It's only there in 16 colours.
+- **Dither** is off by default; turn it on to mix two of the frame's 16 colours in a fine pattern where neither is close, rather than taking the nearest. It can get closer to a colour from a distance, but small things, Sonic included, come out speckled. It's only there in 16 colours.
 - **Timings** puts the emulator's figures in the top-left corner: how long a frame takes to emulate, how many frames a second it runs, and how many of them your ST shows.
 - **Reset game** presses the console's reset button.
 - **About** shows the version, the credits and whether the cartridge is running as a PAL or an NTSC console.
@@ -83,7 +83,7 @@ This is a first release, and how fast each game runs on real hardware is what it
 
 ## How it works
 
-The RP2040 runs the whole Mega Drive on Core 0, at 400 MHz, a line at a time, as the real console does. As the VDP finishes each of the 200 lines the ST shows, MD/MegaDrive maps its colours onto the frame's 16, dithers them and converts the line to the ST's four bitplanes straight into the cartridge framebuffer. The m68k copies that to the ST screen, flips to it and tells the SidecarT it's done, and only then is the next frame drawn, so the ST never shows half of one. Cartridge images are far too big for RAM, so the one you pick is programmed into the RP2040's flash and read in place. Input, sound and the palette ride the cartridge bus in both directions.
+The RP2040 runs the whole Mega Drive on Core 0, at 400 MHz, a line at a time, as the real console does. As the VDP finishes each of the 200 lines the ST shows, MD/MegaDrive maps its colours onto the frame's 16 and converts the line to the ST's four bitplanes straight into the cartridge framebuffer. The m68k copies that to the ST screen, flips to it and tells the SidecarT it's done, and only then is the next frame drawn, so the ST never shows half of one. Cartridge images are far too big for RAM, so the one you pick is programmed into the RP2040's flash and read in place. Input, sound and the palette ride the cartridge bus in both directions.
 
 In 256 colours each colour the console uses gets a pen of its own, 64 at most, which takes six bitplanes rather than the screen's eight, so that's all that crosses the cartridge bus. A 224-line frame of those is bigger than the framebuffer, so the framebuffer becomes a ring of lines: the SidecarT writes each line as the VDP draws it, the TT or Falcon copies lines out as soon as they arrive, and tells the SidecarT which it's taken so their places can be used again.
 
@@ -92,7 +92,7 @@ IKBD keys + joystick       ──$FB82xx──►  demux → Mega Drive pad
 Frame copied, page flipped ──$FB84xx──►  the next frame may be drawn
 Machine report, VBL        ──$FB86xx──►  TT? Falcon? which screen?
 Lines copied (256 colours) ──$FB8Cxx──►  their places in the ring are free
-Screen: copy + page flip   ◄──$FA8300──  VDP lines → 16 colours + dither + c2p
+Screen: copy + page flip   ◄──$FA8300──  VDP lines → 16 colours + c2p
                                          (or 64 pens in six planes)
 Palette: 16 shifter words  ◄──$FA4040──  chosen for each frame
          or 64 TT/Falcon   ◄──$FA4300──  one for each colour used

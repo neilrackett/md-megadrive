@@ -14,7 +14,9 @@
   streamed through it as a ring of lines, which the TT or Falcon copies as
   soon as each is drawn.
 - A new **COLOURS** setting switches between 256 and the ST's 16, there and
-  then. **DITHER** is only listed in 16 colours.
+  then. **DITHER** is only listed in 16 colours, and is now off by default:
+  each colour is shown as the nearest of the frame's 16, which keeps small
+  sprites clean where a dither speckled them.
 - The Falcon: its screen mode is set through TOS and put back on exit, and
   the About page says when it is one.
 - The menu, the loading screen and the timings overlay are drawn onto each

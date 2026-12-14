@@ -78,7 +78,7 @@ static uint16_t s_hist_last[64];
 
 static int s_x0;      /* first pen column of the picture (32 for H32) */
 static int s_width;   /* picture width in pixels */
-static bool s_dither_on = true;
+static bool s_dither_on = false;
 static bool s_lut_stale; /* s_lut missed CRAM changes in 256-colour frames */
 
 /* 256 colours: a pen for each distinct colour, the backdrop's first. */
