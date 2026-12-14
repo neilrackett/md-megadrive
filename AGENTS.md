@@ -29,7 +29,7 @@ committed. This is a hard rule.
 ## What this repo is
 
 **MD/MegaDrive — a Sega Mega Drive emulator for the Atari ST / STE /
-MegaST(E) / TT**, for sub-20-millisecond audiovisual SidecarTridge
+MegaST(E) / TT / Falcon**, for sub-20-millisecond audiovisual SidecarTridge
 Multi-device microfirmware apps. It is a UF2 image that runs on a Raspberry
 Pi Pico (RP2040) plugged into the Multi-device cartridge slot: the Pico
 emulates a ROM cartridge for the Atari, runs the Mega Drive, and hands the ST
@@ -47,12 +47,17 @@ while also handling SD card I/O, keyboard/joystick input and sound.
   colours chosen for that frame, dithered, converted to ST bitplanes and
   written straight into the cartridge framebuffer as the VDP draws it. 224
   lines are cropped to the middle 200; an H32 (256-pixel) screen is centred.
+  On a TT or a Falcon the default is **256 colours** instead: TT Low or the
+  Falcon's 8-plane mode, every console colour a pen of its own (64 at most,
+  so six planes cross the bus), undithered, and 224 lines where the screen
+  has them (a TT, a Falcon on VGA). The menu's **COLOURS** setting switches.
 - **Frame rate**: the m68k needs ~18 ms of a 20 ms VBL to copy a frame, and
   the RP draws the next only once the copy is acknowledged, which leaves it
   too little time: a 68000 ST shows a new frame every other VBL (25 fps). The
   console itself runs at its own rate (50 Hz PAL, 60 Hz NTSC), the frames the
   ST can't take emulated undrawn. (EmuMD, where the RP takes no time, shows
-  50.)
+  50.) In 256 colours the TT or Falcon copies each line as it is drawn, so
+  copy and draw overlap; what that gives on real hardware is not yet known.
 - **Sound**: the SN76489 PSG, rescaled into YM2149 registers that the m68k
   writes every VBL. The YM2612 keeps its registers and timers (games poll
   them) but makes no sound.
@@ -125,7 +130,7 @@ Build flow (orchestrated by `build.sh`):
 There is no test suite. "Verification" is: build succeeds, UF2 boots on hardware, and a cartridge from the SD folder runs — plus manual interaction over the serial debug console. The menu's **TIMINGS** setting overlays three figures in the top-left corner: `EMU` (ms to emulate a frame, averaged over a second), `RUN` (frames emulated a second: 50 or 60 when the RP keeps up) and `SHOW` (frames the ST took a second: 25 at best). **ABOUT** shows `EMU` and `SHOW` too, with the console region. They are the quickest way to tell whether a change helped or hurt. Before any of that, the EmuMD build (next section) runs MD/MegaDrive in Hatari on the host.
 
 ### EmuMD: MD/MegaDrive in Hatari, on the host
-[EmuMD](https://github.com/neilrackett/emumd) (the `emu/emumd` submodule; its skill is `emu/emumd/skills/emumd/SKILL.md`) builds the firmware's C, the Gwenesis core included, for the host as `build/md-megadrive.mdfw` and runs it in a patched Hatari, with the real m68k cartridge (`target_firmware.h`, so whatever the last hardware build made) on the cartridge port and `emu/sd` as the microSD card (cartridges in `emu/sd/megadrive`, gitignored). `make emu TOS=...` runs it in a window, `make emu-tt` as a TT (it fetches EmuTOS's 512k image once: the 256k one cannot run a TT, and Hatari then quietly runs an STE). For a check without one:
+[EmuMD](https://github.com/neilrackett/emumd) (the `emu/emumd` submodule; its skill is `emu/emumd/skills/emumd/SKILL.md`) builds the firmware's C, the Gwenesis core included, for the host as `build/md-megadrive.mdfw` and runs it in a patched Hatari, with the real m68k cartridge (`target_firmware.h`, so whatever the last hardware build made) on the cartridge port and `emu/sd` as the microSD card (cartridges in `emu/sd/megadrive`, gitignored). `make emu TOS=...` runs it in a window, `make emu-tt` as a TT (it fetches EmuTOS's 512k image once: the 256k one cannot run a TT, and Hatari then quietly runs an STE). The same image runs a Falcon: `--machine falcon --tos ~/.cache/emumd/emutos-512k-1.4/etos512uk.img`, with `-- --monitor rgb` (or `vga`) at the end. Hatari's TT and Falcon run the copy loops far faster than the hardware would, so their SHOW figure says nothing about a real one. For a check without one:
 
 ```bash
 emu/emumd/tools/mdfw build
@@ -189,7 +194,9 @@ ST double-buffers on its own side. A frame passes through it like this:
    latches the base, so picture and colours change together. It then reads
    `FRAMEACK_WINDOW_BASE + (counter & $FF)` ($FB84xx), which is the RP's
    acknowledgement (`CART_FRAME_ACK_WINDOW`), and the framebuffer is the
-   RP's again. Pages are `$70000` and `$78000`.
+   RP's again. Pages are `$70000` and `$78000`. Before copying, the m68k
+   checks `CART_FRAME_FORMAT_OFFSET` is 16 colours: a frame in the other
+   format (from just before a switch) is acknowledged uncopied.
 
 `FB_COPY_LINES` (200) parameterises the copy; `FBDRV_TOTAL_BYTES =
 FB_COPY_LINES * FB_ROW_BYTES` divided by 48 gives `FBDRV_MAIN_ITERS`, and the
@@ -197,9 +204,67 @@ trailing bytes (at most 47) go through the tail block, whose MOVEM register
 list must hold exactly `FBDRV_TAIL_BYTES / 4` longwords (32 B, `d0-d7`, at
 200 lines). `CART_FB_BLIT_LINES` in `cart_shared.h` must match it.
 
-The menu, the About page and the timings overlay are drawn into the same
-framebuffer with `md_draw.c` (8×8 text, rectangles, text turned to read
-upwards), which works on the planar layout directly.
+The menu, the About page, the loading screen and the timings overlay are
+drawn by `md_draw.c` (8×8 text, rectangles, text turned to read upwards)
+onto each row's pens as the row is converted (`md_draw_target()`, set up by
+`md_video_set_overlay()`), in 320×200 coordinates centred on the rows shown,
+so they work the same in both modes. With no cartridge running
+`md_video_blank_begin()` stands in for the VDP.
+
+#### 256 colours (TT and Falcon)
+
+Where the m68k reports a 256-colour screen it can use (`FB_CAPS_256`) and
+the menu's **COLOURS** is 256 (`CART_COLOURS_OFFSET`, `$FA4014`, zero, the
+erased state, being 256), the frame is six planes of 64 pens, 240 bytes a
+row in plane-word order (20 groups of six words, leftmost pixel in bit 15),
+224 rows on a TT or a Falcon on VGA and 200 on a Falcon RGB/TV screen. That
+is more than the framebuffer, so the framebuffer is a ring of
+`CART_RING_ROWS` (133) rows, row `r` in slot `r % 133`, in natural order:
+
+1. `fb_stream_begin(rows)` writes `CART_FORMAT_PLANES6` to
+   `CART_FRAME_FORMAT_OFFSET` (`$FA4018`), zero to `CART_ROWS_READY_OFFSET`
+   (`$FA401A`) and bumps the counter, all once the framebuffer is acquired
+   as above.
+2. Each row: `fb_stream_row(row)` returns its slot once the m68k's
+   rows-taken count (a read at `CART_ROWS_ACK_WINDOW` + taken, `$FB8Cxx`)
+   has freed it, `md_video_line()` writes the pens there through
+   `c2p6()`, and `fb_stream_row_done()` sets `ROWS_READY` (the last row's
+   is held back). A wait over `FB_ROW_TIMEOUT_US`, or an acknowledgement
+   for the frame meanwhile (the m68k found the wrong format), abandons the
+   frame; the time spent waiting is `fb_stream_wait_us()`, which `play()`
+   leaves out of the EMU figure.
+3. `fb_stream_end(rgb)` writes the 64 colours to `CART_PAL8_OFFSET`
+   (`$FA4300`): TT words `0000RRRRGGGGBBBB`, or Falcon longs
+   `RRRRRR00 GGGGGG00 00000000 BBBBBB00` through `cart_asM68kLong`; then
+   `ROWS_READY = rows`.
+4. The m68k (`.loop8`) waits for no VBL: it spins on the counter and
+   `ROWS_READY`, copies the rows ready (`copy8_tt` writes each row twice,
+   as TT Low is 480 lines; `copy8_falcon` once, as the VGA mode doubles
+   them itself), and acknowledges the count. With every row in, it
+   latches the 256-byte palette into RAM (`UFW_PEND_PAL8`), flips as for
+   16 colours (the base's HIGH byte changes too), and acknowledges the
+   frame. It starts the next frame only when `UFW_PAL_PENDING` has cleared,
+   at the VBL that showed the last.
+
+The pens (`pens8_begin()` in `md_video.c`): pen 0 is the backdrop, then
+every CRAM colour gets a pen, duplicates sharing one; a mid-frame CRAM write
+gets an existing pen, a new one while there are any left, or the nearest.
+An overlay keeps pens 62 and 63 for its own two colours when the frame
+leaves them free, and otherwise borrows the frame's darkest and lightest.
+
+The screen (`check_mode` in `userfw.s`, between frames in either loop): the
+pages are `UFW8_PAGE_A` (`$78000`) and the one after it, 153,600 bytes each
+on a TT and 76,800 / 64,000 on a Falcon VGA / RGB, and the boot only offers
+256 colours where both fit below the copied boot code (`UFW_BOOT_AREA`
+under `_v_bas_ad`), which is why page A is not higher: Hatari's 1 MB Falcon
+has its screen at `$A5F00`. Switching clears both pages (planes 6 and 7
+are never written again) and blacks the palette. A TT switches with
+`TT_SHIFT` (`$FFFF8262`, `$0700` for TT Low, put back to the saved value
+for 16); a Falcon with XBIOS `VsetMode` (`falcon_vsetmode`, which briefly
+gives TOS its VBL vector back so the call can wait for its own VBLs),
+`BPS8|VGA|VERTFLAG` on VGA and `BPS8` with TOS's PAL bit on RGB/TV, and
+the boot's own 16-colour mode to go back. The exit to GEM restores the
+16-colour mode first.
 
 ### IKBD pipeline (keyboard + joystick input)
 
@@ -288,23 +353,27 @@ clear, with the speaker on. That is the SidecarTridge Booster's polarity
 TT by MD/Lynx. Hatari doesn't emulate the speaker, so only hardware can tell.
 
 - `userfw.s` finds a TT from `_MCH` (high word 2) in its boot jar walk and
-  reports it as bit 1 of the machine report, read every VBL at
-  `SNDCAP_WINDOW_BASE + caps` (`$FB8600..3`) — which is also the RP's VBL
-  tick (`fb_vbl_count()`).
-- The item is `UI_ITEM_TT_SPEAKER` (0) and must stay first: elsewhere the
-  list starts one item later (`ui_first_item()` / `ui_item_count()` /
-  `sel_to_item()` map selections to items).
-- The RP writes the setting every frame to `CART_SPEAKER_OFFSET` (`$FA4010`,
+  reports it as bit 1 of the machine report, sent every VBL by the VBL
+  handler at `SNDCAP_WINDOW_BASE + caps` (`$FB8600..FF`) — which is also
+  the RP's VBL tick (`fb_vbl_count()`). The other bits: 2, a Falcon (`_VDO`
+  3); 3–4, the screen now (`fb_display_mode()`: `FB_MODE_16`, `_TT`,
+  `_FALCON_VGA`, `_FALCON_RGB`); 5, 256 colours possible.
+- `ui_shown()` decides which items are listed: TT SPEAKER on a TT, COLOURS
+  where 256 colours are possible, DITHER unless the screen is in 256.
+  `ui_item_count()` / `sel_to_item()` map selections to the items shown.
+- The RP writes the setting every pass of the main loop
+  (`publish_settings()`) to `CART_SPEAKER_OFFSET` (`$FA4010`,
   `SHARED_VARIABLES` slot 0); zero, as the erased region starts, is off. The
-  m68k's VBL loop read-modify-writes port A at IPL 7 on a TT when the value
-  changes (the other bits are the floppy selects, printer strobe, RTS/DTR and
-  LAN select). Boot saves port A; the exit to GEM puts bit 6 back.
+  m68k's loop (`spk_update`) read-modify-writes port A at IPL 7 on a TT when
+  the value changes (the other bits are the floppy selects, printer strobe,
+  RTS/DTR and LAN select). Boot saves port A; the exit to GEM puts bit 6
+  back.
 
 ### Atari ST side (`target/atarist/`)
 - `src/main.s` — m68k cartridge header + boot dispatcher. Lives at `$FA0000` (ROM4 cartridge region). `pre_auto` (CA_INIT bit 27) runs in supervisor mode, copies `start_rom_code` below ST screen memory, jumps there, checks resolution (high res, and TT high, whose mono monitor cannot show low res, fall to GEM with a warning; anything else is switched to low res with `Setscreen`, including a TT's or a Falcon's own modes, which they can start in from NVRAM. `get_rez_checked` asks a Falcon `VsetMode`, since TOS 4's `Getrez` reports a native 640x480 mode as 2), then **`jmp USERFW` directly**. The old `check_commands` / `rom_function` indirection is still defined (for apps that want CMD_START-style handoff from the RP) but unused.
-- **No Atari RAM**: the cartridge code deliberately uses none of the ST's RAM (no `.bss`, no heap). Its few variables live in the unused 768-byte tail of screen page A (`$77D00..$77FFF`: the shifter shows 32,000 bytes of each 32 KB page and the copy writes no more) and in TOS's `_dskbufp` word (`UFW_VBL_FLAG`, as userfw does no disk I/O); the vector/MFP save area is the top 32 bytes of the copied boot code below the screen. Adding naive BSS to `userfw.s` will silently corrupt system variables. The cart code itself is **read-only** from the m68k — writes bus-error. Key live registers across the VBL loop: A5 = FB destination (predec target for `FBDRV_INLINE`), A6 = FB source, A7 = SP (kept out of MOVEM so IRQs stay safe). D0-D7 / A1-A4 are scratch and are clobbered by the MOVEM macro.
+- **No Atari RAM**: the cartridge code deliberately uses none of the ST's RAM (no `.bss`, no heap). Its few variables live in the unused 768-byte tail of screen page A (`$77D00..$77FFF`: the shifter shows 32,000 bytes of each 32 KB page and the copy writes no more; in 256 colours page A is elsewhere) and in TOS's `_dskbufp` word (`UFW_VBL_FLAG`, as userfw does no disk I/O); the vector/MFP save area is the top 32 bytes of the copied boot code below the screen. Adding naive BSS to `userfw.s` will silently corrupt system variables. The cart code itself is **read-only** from the m68k — writes bus-error. Key live registers across the VBL loop: A5 = FB destination (predec target for `FBDRV_INLINE`), A6 = FB source, A7 = SP (kept out of MOVEM so IRQs stay safe). D0-D7 / A1-A4 are scratch and are clobbered by the MOVEM macro. The VBL handler (`userfw_vbl`) does the per-VBL work — the YM registers, the machine report, the Xpad, and the palette of a page just flipped to — so it runs whichever loop is going.
 - **A 68020 or later** (a TT): boot turns the data cache off (`CACR` `$0809` on a 68020/30: instruction cache on, both cleared; both off on a 68040/60, written back first), so a cached read can never hide a new frame counter from the loop; the exit puts `CACR` back. TOS 3.06 already maps the cartridge cache-inhibited, but nothing promises that of every TOS.
-- `src/userfw.s` — **the primary extension point for app-specific m68k code.** `src/userfw.ld` places `main.s` at offset `0x0000` (≤ 2 KB) and `userfw.s` at offset `0x0800` (code + the inline `FBDRV_INLINE` expansion). Total cart code ≤ 16 KB (`CARTRIDGE_CODE_SIZE`); the current build is ~8.2 KB. `main.s` exposes the userfw entry as `USERFW equ (ROM4_ADDR + $800)`. MD/MegaDrive's `userfw.s` runs the YM writes + machine report + frame copy/flip/acknowledge + interrupt-driven IKBD VBL loop and exits on the RP's `CMD_BOOT_GEM`.
+- `src/userfw.s` — **the primary extension point for app-specific m68k code.** `src/userfw.ld` places `main.s` at offset `0x0000` (≤ 2 KB) and `userfw.s` at offset `0x0800` (code + the inline `FBDRV_INLINE` expansion). Total cart code ≤ 16 KB (`CARTRIDGE_CODE_SIZE`); the current build is ~9.6 KB. `main.s` exposes the userfw entry as `USERFW equ (ROM4_ADDR + $800)`. MD/MegaDrive's `userfw.s` runs the YM writes + machine report + frame copy/flip/acknowledge + interrupt-driven IKBD VBL loop (or, in 256 colours, the row-streaming `.loop8`) and exits on the RP's `CMD_BOOT_GEM`.
 - Adding more m68k modules: add a new `.text_<name>` section in `userfw.ld`, mirror the offset with an `equ (ROM4_ADDR + $????)` in `main.s`, and add the `.o` target to `target/atarist/Makefile`.
 - Built via `stcmd make release` (m68k assembler in Docker). A 64 KB padded copy of the BOOT.BIN is then converted to `target_firmware.h` for inclusion in the RP build.
 
@@ -317,11 +386,12 @@ The Atari ST sees a 64 KB window at `$FA0000`–`$FAFFFF` (mirrored RP-side at `
 | `$FA4000` | `CMD_MAGIC_SENTINEL_ADDR` | 4 B | RP→m68k command word (`CMD_NOP`, `CMD_RESET`, `CMD_BOOT_GEM`, `CMD_START`). |
 | `$FA4004` | (reserved) | 8 B | Former RANDOM_TOKEN / RANDOM_TOKEN_SEED slots from the TPROTOCOL handshake; unused since that handshake was removed. |
 | `$FA400C` | `FB_FRAME_COUNTER_ADDR` | 4 B | Bumped by the RP last when it publishes a frame; the m68k copies only when it changes. |
-| `$FA4010` | `SHARED_VARIABLES` | 240 B | 60 × 4 B indexed slots. **Slot 0 is the TT speaker word (`CART_SPEAKER_OFFSET` / `SPEAKER_ADDR`) and slots 12–19 are the palette below — not free.** The other 51 slots are free for apps. |
+| `$FA4010` | `SHARED_VARIABLES` | 240 B | 60 × 4 B indexed slots. **Not free: slot 0 is the TT speaker word (`CART_SPEAKER_OFFSET` / `SPEAKER_ADDR`), slot 1 the COLOURS word (`CART_COLOURS_OFFSET` / `COLOURS_ADDR`, `$FA4014`: 0 = 256, 1 = 16), slot 2 the frame format and rows ready (`CART_FRAME_FORMAT_OFFSET` / `FRAME_FORMAT_ADDR` `$FA4018`, `CART_ROWS_READY_OFFSET` / `ROWS_READY_ADDR` `$FA401A`), and slots 12–19 the palette below.** The other 49 slots are free for apps. |
 | `$FA4040` | `PALETTE` (`CART_PALETTE_OFFSET` / `PALETTE_ADDR`) | 32 B | The published frame's 16 ST colour words, inside `SHARED_VARIABLES` slots 12–19. The m68k latches them with the frame and applies them at the VBL that shows it. |
-| `$FA4100` | `YM_REGS_ADDR` (`CART_YM_REGS_OFFSET`) | 1024 B | YM2149 registers 0..10, written to the YM by the m68k every VBL; 12 bytes used, the rest of the template's audio buffer is spare. |
+| `$FA4100` | `YM_REGS_ADDR` (`CART_YM_REGS_OFFSET`) | 1024 B | YM2149 registers 0..10, written to the YM by the m68k every VBL; 12 bytes used, the rest of the template's audio buffer is spare but for the palette below. |
+| `$FA4300` | `PAL8_ADDR` (`CART_PAL8_OFFSET`) | 256 B | A 256-colour frame's 64 colours: TT words or Falcon longs. |
 | `$FA4500` | `APP_FREE_ADDR` | ~15.5 KB | Contiguous arena, ends at FRAMEBUFFER. The ST never reads it, so the RP overlays it with the `CART_APP_FREE` linker region and parks buffers there (`__cart_app_free`) — see "Memory layout". |
-| `$FA8300` | `FRAMEBUFFER_ADDR` | 32000 B | 320×200×4bpp framebuffer, in the m68k's chunk order. Top of the region so an overrun walks off the end of the 64 KB window instead of corrupting the metadata block. |
+| `$FA8300` | `FRAMEBUFFER_ADDR` | 32000 B | 320×200×4bpp framebuffer, in the m68k's chunk order; in 256 colours, a ring of 133 six-plane rows. Top of the region so an overrun walks off the end of the 64 KB window instead of corrupting the metadata block. |
 
 The ROM3 windows the m68k reports through (`$FB0000+`, read, never written):
 
@@ -329,18 +399,19 @@ The ROM3 windows the m68k reports through (`$FB0000+`, read, never written):
 | --- | --- |
 | `$FB8200` + byte | Each IKBD byte as it arrives. |
 | `$FB8400` + counter low byte | Frame acknowledgement: the frame is copied and the framebuffer is the RP's again. |
-| `$FB8600` + caps | The machine report, every VBL (bit 1: a TT); also the RP's VBL tick. |
+| `$FB8600` + caps | The machine report, every VBL (bit 1: a TT; 2: a Falcon; 3–4: the screen mode; 5: 256 colours possible); also the RP's VBL tick. |
 | `$FB8800` / `$FB8A00` + byte | Xpad pad 0's buttons, high byte then low (only when built with `XPAD_ENABLE=1`). |
+| `$FB8C00` + rows low byte | 256 colours: the rows of the frame copied so far, whose ring slots are the RP's again. |
 
 ### RP2040 side (`rp/src/`)
 - `main.c` — only sets clock/voltage, calls `gconfig_init` (global config) then `aconfig_init` (per-app config), and hands off to `emul_start()`. If config init fails it jumps to the **Booster** app via `reset_jump_to_booster()` to bootstrap. **Don't add features to `main.c`** — put them in `emul.c` or a new module.
 - `emul.c` / `emul.h` — the application's entry point: erase + copy firmware to RAM, init IKBD and Xpad receivers, romemul, commemul and the framebuffer hand-off, mount SD, configure SELECT, `megadrive_init()`, then loop `{ikbd_clear_command(); fb_pump_rom3(); ikbd_pump(); drain key events → megadrive_handle_key(); megadrive_poll();}`. A `cart_check()` canary logs (debug builds) if anything writes over the start of the cartridge image.
 - `megadrive.c` / `megadrive.h` — **the Mega Drive front-end and the app's primary source file.** Cartridge list and loader, the menu and About page, input mapping, frame pacing and `run_frame()`. See "Mega Drive emulator" below.
-- `md_video.c` / `md_video.h` — the frame's 16 colours, the dither, and the per-line conversion (`md_video_line()`, RAM-resident).
+- `md_video.c` / `md_video.h` — the frame's 16 colours and their dither, or its 64 pens; the per-line conversion (`md_video_line()`, RAM-resident) in either mode, with the overlay drawn onto the row's pens; and the frame's end (`md_video_frame_end()`), which publishes it.
 - `md_c2p_asm.S` — `md_c2p(dst, src, src_end)`, the Thumb chunky-to-planar worker (from MD/Lynx's `fb_c2p_half`), in `.time_critical` RAM.
-- `md_draw.c` / `md_draw.h` — drawing straight into the cart framebuffer's planar, chunk-reversed layout: `md_draw_put_row()` for converted lines, plus fill, text (8×8 `font8x8.h`, instantiated here only) and upward text for the menu.
+- `md_draw.c` / `md_draw.h` — `md_draw_put_row()`, a converted 16-colour line into the cart framebuffer's chunk-reversed layout, and the overlay drawing onto one row of pens at a time (`md_draw_target()`): fill, text (8×8 `font8x8.h`, instantiated here only) and upward text for the menu.
 - `md_sound.c` / `md_sound.h` — the PSG → YM2149 register translation.
-- `fb.c` / `fb.h` — the frame hand-off: `fb_frame_acquire()`, `fb_frame_publish()`, the acknowledgement and VBL counters, and `fb_pump_rom3()`, which drains the ROM3 ring through `fb_rom3_dispatch` to the IKBD demux, the Xpad receiver, the acknowledgement and the machine report.
+- `fb.c` / `fb.h` — the frame hand-off: `fb_frame_acquire()`, `fb_frame_publish()`, the 256-colour row stream (`fb_stream_*()`), the acknowledgement and VBL counters, and `fb_pump_rom3()`, which drains the ROM3 ring through `fb_rom3_dispatch` to the IKBD demux, the Xpad receiver, the acknowledgements and the machine report.
 - `gwenesis/` — **the vendored Gwenesis core** (GPLv3), from [xrip/pico-megadrive](https://github.com/xrip/pico-megadrive). The front-end drives it through `load_cartridge()`, `power_on()`, `reset_emulation()`, `m68k_run()`, `z80_run()`, `gwenesis_vdp_render_line()` and `gwenesis_io_get_buttons()`, and owns the variables upstream's `main.c` defined (`system_clock`, `scan_line`, `frame_counter`, `audio_enabled`, `sn76489_enabled`). The VDP calls back into `md_cram_changed()` on every CRAM write.
 - `romemul.c` / `romemul.pio` — PIO programs and the runtime that emulates the cartridge ROM/RAM bus to the Atari (driven by `READ_*` / `WRITE_*` GPIOs defined in `include/constants.h`).
 - `commemul.c` / `commemul.pio` — **ROM3 cart-bus capture ring.** `commemul_init()` starts a PIO+DMA chain that records every ROM3 read into a 1 KB ring (512 samples) parked in the cart-region hole, with no CPU/IRQ involvement. The main loop drains it via `commemul_poll(callback)`; each captured 16-bit sample is the cart-bus address that was read (high byte the window, low byte the payload).
@@ -355,7 +426,7 @@ The RP2040's 2 MB flash is sliced into named regions, and code is responsible fo
 
 | Region | Origin | Length | Purpose |
 | --- | --- | --- | --- |
-| `FLASH` | `0x10000000` | 512 K | App code (~458 K used in a release build, ~491 K in a debug one) |
+| `FLASH` | `0x10000000` | 512 K | App code (~462 K used in a release build, ~494 K in a debug one) |
 | `ROM_TEMP` | `0x10080000` | 640 K | The loaded Mega Drive cartridge, byte-swapped |
 | `BOOSTER_APP_FLASH` | `0x10120000` | 768 K | Reserved for the Booster app (do not write from this app) |
 | `CONFIG_FLASH` | `0x101E0000` | 120 K | 30 sectors of per-app config |
@@ -369,8 +440,8 @@ The RP2040's 2 MB flash is sliced into named regions, and code is responsible fo
 `BOOSTER_APP_FLASH` at `0x10120000` (1,152 KB in all), and every KB of code
 is a KB less of cartridge. `ROM_TEMP_SIZE_BYTES` in `constants.h` mirrors the
 window's length, and `emu/shim/constants.h` the window itself — keep all
-three in step. A release build leaves ~54 KB of `FLASH` free, a debug
-build (with its `DPRINTF` strings) ~21 KB. The trade worth knowing about: a
+three in step. A release build leaves ~50 KB of `FLASH` free, a debug
+build (with its `DPRINTF` strings) ~18 KB. The trade worth knowing about: a
 512 KB window would make room for the 68000 core at `-O2` (+65 KB), at the
 cost of every cartridge between 512 and 640 KB.
 
@@ -425,10 +496,14 @@ frame is started up to one frame ahead of time so a drawn frame is ready as
 soon as possible. More than four frames behind (a slow stretch, or after the
 menu), the debt is dropped and the game slows down rather than racing.
 
-**Display path.** `md_video_frame_begin()` chooses the frame's palette and
-returns the first VDP line shown: `(active - 200) / 2`, 12 for 224 lines, 20
-for 240. Lines narrower than 320 (H32) are centred with the backdrop colour
-either side.
+**Display path.** `md_video_frame_begin()` asks `fb_display_mode()` which
+screen the m68k has, chooses the frame's palette (16 colours) or pens (256,
+see "256 colours" above) and returns the first VDP line shown: `(active -
+rows) / 2`, where rows is `md_video_rows()`: 200 for 16 colours and a
+Falcon RGB/TV screen, 224 otherwise. So 12 of 224 lines are cropped in 16
+colours, none in 256 on a TT. Lines narrower than 320 (H32) are centred with
+the backdrop colour either side. The rest of this section is the 16-colour
+path; 256 colours needs neither the choice nor the dither.
 
 - **Choosing 16 colours.** Every CRAM colour that the *last drawn* frame
   used is weighted by how many pixels used it (sampled every 4th pixel per
@@ -452,12 +527,17 @@ either side.
   15, the extra bit where the STE keeps it), which a plain ST reads as the
   same 3-bit level. Both machines show every Mega Drive colour exactly.
 
-**Overlay.** The menu and the timings overlay borrow the frame's darkest and
-lightest pens (`md_video_extreme_pens()`), so the picture around them doesn't
-change. For the menu, `choose_overlay_pens()` fixes the two when it opens, and
-a palette with no real contrast (closer than `OVERLAY_MIN_CONTRAST`) gives
-them the menu palette's navy and white instead. The menu pauses the game: `show_menu()` publishes the frozen frame
-with the box drawn over it, and publishes silence.
+**Overlay.** `md_video_set_overlay(draw, y0, y1, recolour)` names the
+function that draws it and the rows it covers. In 16 colours it borrows the
+frame's darkest and lightest pens (`overlay_begin()`), so the picture
+around it doesn't change; in 256 it gets pens 62 and 63 to itself when the
+frame leaves them free. With `recolour` (the menu), a palette with no real
+contrast (closer than `OVERLAY_MIN_CONTRAST`) has the two recoloured navy
+and white. `md_video_overlay_pens()` says which pens they are. The menu
+pauses the game and publishes silence: `show_menu()` re-renders the frozen
+console picture every time it draws (`render_paused()`, the VDP from its
+current state, so a raster effect part-way down the screen is lost while
+paused) with the box drawn over it.
 
 **Menu.** Laid out like a MiSTer OSD, as MD/Lynx's: a box 30 cells wide and
 16 rows tall, centred, with a two-cell strip down its left edge carrying
@@ -465,10 +545,11 @@ MD/MEGADRIVE in inverse, turned to read upwards (`md_draw_text_up()`), and
 ▲/▼ on the strip when the list runs on past what is shown. One flat list,
 settings on top and cartridges below: `sel_to_row()` is a plain
 `+ ui_item_count()` offset, so the settings land in reverse declaration order
-with EXIT TO GEM heading the list and SOUND (TT SPEAKER on a TT) immediately
+with EXIT TO GEM heading the list and the first item shown immediately
 above the first cartridge, and it opens on that first cartridge. Items:
-`UI_ITEM_TT_SPEAKER`, `SOUND`, `DITHER`, `TIMINGS` (`UI_ITEM_PERF`),
-`RESET GAME`, `ABOUT`, `EXIT TO GEM`. Loading a cartridge or closing the menu
+`UI_ITEM_TT_SPEAKER`, `COLOURS`, `SOUND`, `DITHER`, `TIMINGS`
+(`UI_ITEM_PERF`), `RESET GAME`, `ABOUT`, `EXIT TO GEM`, the first two and
+DITHER listed only where they apply (`ui_shown()`). Loading a cartridge or closing the menu
 ignores the pad for `PAD_HOLDOFF_US` (200 ms), so the press that picked it
 doesn't also act in the game.
 

@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.2.0 (2026-12-14)
+
+256 colours on a TT or a Falcon, and the Falcon supported.
+
+- On a TT or a Falcon the game is shown in 256 colours by default: TT Low,
+  or the Falcon's 8-plane mode. Every colour the console has on screen gets
+  a pen of its own, so the picture is exact, with no dithering, and all 224
+  lines are shown on a TT or a Falcon on VGA (200 on a Falcon's RGB or TV
+  screen).
+- Only six bitplanes cross the cartridge bus, as a game has at most 64
+  colours at once. A frame is bigger than the framebuffer, so it is
+  streamed through it as a ring of lines, which the TT or Falcon copies as
+  soon as each is drawn.
+- A new **COLOURS** setting switches between 256 and the ST's 16, there and
+  then. **DITHER** is only listed in 16 colours.
+- The Falcon: its screen mode is set through TOS and put back on exit, and
+  the About page says when it is one.
+- The menu, the loading screen and the timings overlay are drawn onto each
+  line as it is converted, the same in either mode. The menu over a paused
+  game is drawn from the console as it stands, so a raster effect part-way
+  down the screen isn't shown while paused.
+- The timings' EMU figure leaves out time spent waiting for the TT or
+  Falcon to take lines.
+- The VBL handler, rather than the loop, writes the YM and sends the
+  machine report, so both carry on whichever loop is running.
+
 ## v0.1.0 (2026-12-13)
 
 First release of MD/MegaDrive, a Sega Mega Drive emulator for the Atari ST,

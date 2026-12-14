@@ -3,18 +3,21 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * File: md_draw.h
- * Description: Drawing straight into the cartridge framebuffer.
+ * Description: The menu's drawing, a row at a time, and 16-colour rows
+ *              into the cartridge framebuffer.
  *
- * The framebuffer the m68k copies is ST low resolution -- 320x200, four
- * interleaved bitplanes, 16 pixels to a group of four words -- laid out
- * in the chunk-reversed order the m68k's MOVEM copy expects (see
- * "Framebuffer chunk layout" in cart_shared.h). There is no room in RAM
- * for a chunky copy of it, so everything here writes the bitplanes in
- * place: the menu, the loading screen and the timings readout, and the
- * emulator's scanlines (md_video.c), which arrive already converted.
+ * There is no room in RAM for a frame, in either of the ST's formats, so
+ * the menu, the loading screen and the timings readout are drawn onto
+ * each row of a frame as it is converted (md_video.c): md_draw_target()
+ * names the row -- its pens, one byte a pixel -- and every call below
+ * then draws only what falls on it. The coordinates are those of a
+ * 320x200 screen; md_video places that on taller ones.
  *
- * Only write between fb_frame_acquire() and fb_frame_publish() (fb.h):
- * outside that window the m68k may be copying the framebuffer.
+ * md_draw_put_row() is the other half: a 16-colour row, already in
+ * bitplanes, into the cartridge framebuffer in the chunk-reversed order
+ * the m68k's MOVEM copy expects (see "Framebuffer chunk layout" in
+ * cart_shared.h). Only between fb_frame_acquire() and fb_frame_publish()
+ * (fb.h): outside that window the m68k may be copying the framebuffer.
  */
 
 #ifndef MD_DRAW_H
@@ -37,16 +40,12 @@ extern "C" {
 
 extern const struct FB_FONT font8x8; /* font8x8.h, instantiated in md_draw.c */
 
-/* Address of the 16-pixel group holding natural byte offset `off`
- * (a multiple of 8) of the ST screen image. */
-uint16_t *md_draw_group(uint32_t off);
-
-/* Copy one converted scanline (160 bytes of bitplanes, natural order)
- * into the framebuffer at row `y`. */
+/* Copy one converted 16-colour scanline (160 bytes of bitplanes, natural
+ * order) into the framebuffer at row `y`. */
 void md_draw_put_row(int y, const uint16_t *planar);
 
-/* Every pixel to `pen`. */
-void md_draw_clear(uint8_t pen);
+/* Draw onto `pens` (MD_FB_W of them), which is row `y` of the screen. */
+void md_draw_target(uint8_t *pens, int y);
 
 /* Solid rectangle, clipped to the screen. */
 void md_draw_fill_rect(int x, int y, int w, int h, uint8_t pen);

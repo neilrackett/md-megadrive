@@ -12,7 +12,9 @@ The whole console runs on the SidecarT: its 68000, its Z80, the VDP that draws t
 
 The Mega Drive and the ST choose their colours from the same 512, so every colour a game uses is one your ST can show exactly; the catch is that the Mega Drive puts up to 61 on screen at once and the ST only 16. So MD/MegaDrive picks the best 16 for every frame from what's actually being shown, and dithers between them for the rest. The choice is held steady from frame to frame, so the picture doesn't flicker as the game scrolls.
 
-The ST's screen is 320x200 and most Mega Drive games draw 320x224, so 12 lines are cropped from the top and the bottom; a game that's 256 pixels wide sits in the middle with a border either side.
+A TT or a Falcon has no such problem: its 256-colour screen has room for every colour the Mega Drive can show at once, so there the picture is exactly what the console would draw, with no dithering at all.
+
+The ST's screen is 320x200 and most Mega Drive games draw 320x224, so 12 lines are cropped from the top and the bottom; a game that's 256 pixels wide sits in the middle with a border either side. In 256 colours a TT, or a Falcon on a VGA monitor, shows all 224 lines.
 
 Sound is the Mega Drive's PSG (an SN76489, a simple three-voice sound chip much like the ST's own), played on the ST's YM2149. The FM chip (the YM2612) isn't played, which is where most Mega Drive music lives, so you'll hear the PSG's parts: some of the tunes, the percussion and a good many of the sound effects.
 
@@ -39,18 +41,18 @@ The Mega Drive pad is four directions plus **A**, **B**, **C** and **Start**. Th
 
 A joystick in port 1 is the d-pad, and its fire button is B, the one most games use most. The mouse's buttons add the others: the right one is wired to the joystick's fire, so it's B as well, and the left one is C. That leaves A and Start on the keyboard.
 
-The menu is a box in the middle of the screen, laid out like a MiSTer's on-screen display with the title running up a bar down its left-hand side. With a cartridge running it sits over the game, which pauses until you close it. The ST has only sixteen colours and they belong to the game, so the menu borrows the game's own darkest and lightest rather than bringing its own, and the picture around it stays exactly as it was.
+The menu is a box in the middle of the screen, laid out like a MiSTer's on-screen display with the title running up a bar down its left-hand side. With a cartridge running it sits over the game, which pauses until you close it. In 16 colours they all belong to the game, so the menu borrows the game's own darkest and lightest rather than bringing its own, and the picture around it stays as it was. (The paused picture is drawn again from the console as it stands, so an effect a game makes part-way down the screen, like Sonic's water, isn't in it.)
 
 The settings sit above the cartridge list:
 
 - **Sound** turns the PSG on or off.
-- **Dither** is on by default; turn it off to see only the 16 colours chosen for each frame, with no patterns between them.
+- **Dither** is on by default; turn it off to see only the 16 colours chosen for each frame, with no patterns between them. It's only there in 16 colours.
 - **Timings** puts the emulator's figures in the top-left corner: how long a frame takes to emulate, how many frames a second it runs, and how many of them your ST shows.
 - **Reset game** presses the console's reset button.
 - **About** shows the version, the credits and whether the cartridge is running as a PAL or an NTSC console.
 - **Exit to GEM** quits back to the desktop.
 
-On a TT, a **TT speaker** setting turns the TT's internal speaker on or off (off by default); it goes back to how TOS had it when you exit.
+On a TT or a Falcon, **Colours** chooses between 256, the default, and the ST's 16, which you might want for speed; the screen changes as soon as you pick. On a TT, a **TT speaker** setting turns the TT's internal speaker on or off (off by default); it goes back to how TOS had it when you exit.
 
 Each cartridge runs as the console it asks for. One that will run on a European console gets a PAL Mega Drive at 50 Hz, the same rate as your ST's screen; an NTSC-only one runs at 60 Hz, at the speed it was written for.
 
@@ -59,6 +61,8 @@ Loading a cartridge writes it into the SidecarT's flash, so it takes a few secon
 ## Speed
 
 It takes your ST most of a VBL to copy a whole screen, and the SidecarT can't draw the next one until it has, so on an ST or STE you'll see a new frame every other VBL: 25 frames a second. The game itself keeps running at full speed, as far as the SidecarT can manage, with the frames in between played but not shown, so sound and game speed stay right. Where the SidecarT can't keep up the game slows down rather than skipping, and **Timings** will tell you.
+
+A 256-colour frame has more to copy, six bitplanes rather than four and up to 224 lines, but a TT or a Falcon copies each line as soon as the SidecarT has drawn it rather than waiting for the whole frame, so how many frames a second it shows is for the hardware to tell us.
 
 This is a first release, and how fast each game runs on real hardware is what it's here to find out.
 
@@ -73,7 +77,7 @@ This is a first release, and how fast each game runs on real hardware is what it
 ## Hardware requirements
 
 - [SidecarTridge Multi-device](https://sidecartridge.com) (RP2040-based ROM cartridge emulator)
-- Atari ST, STE, MegaST, MegaSTE or TT, with a colour monitor (low or medium resolution; high res falls back to GEM)
+- Atari ST, STE, MegaST, MegaSTE, TT or Falcon, with a colour monitor (low or medium resolution; high res falls back to GEM)
 - A microSD card for your cartridge images
 - Raspberry Pi Debug Probe or Picoprobe for flashing/debugging (optional, for development)
 
@@ -81,12 +85,18 @@ This is a first release, and how fast each game runs on real hardware is what it
 
 The RP2040 runs the whole Mega Drive on Core 0, at 400 MHz, a line at a time, as the real console does. As the VDP finishes each of the 200 lines the ST shows, MD/MegaDrive maps its colours onto the frame's 16, dithers them and converts the line to the ST's four bitplanes straight into the cartridge framebuffer. The m68k copies that to the ST screen, flips to it and tells the SidecarT it's done, and only then is the next frame drawn, so the ST never shows half of one. Cartridge images are far too big for RAM, so the one you pick is programmed into the RP2040's flash and read in place. Input, sound and the palette ride the cartridge bus in both directions.
 
+In 256 colours each colour the console uses gets a pen of its own, 64 at most, which takes six bitplanes rather than the screen's eight, so that's all that crosses the cartridge bus. A 224-line frame of those is bigger than the framebuffer, so the framebuffer becomes a ring of lines: the SidecarT writes each line as the VDP draws it, the TT or Falcon copies lines out as soon as they arrive, and tells the SidecarT which it's taken so their places can be used again.
+
 ```
 IKBD keys + joystick       ──$FB82xx──►  demux → Mega Drive pad
 Frame copied, page flipped ──$FB84xx──►  the next frame may be drawn
-Machine report (TT?), VBL  ──$FB86xx──►  TT speaker setting
+Machine report, VBL        ──$FB86xx──►  TT? Falcon? which screen?
+Lines copied (256 colours) ──$FB8Cxx──►  their places in the ring are free
 Screen: copy + page flip   ◄──$FA8300──  VDP lines → 16 colours + dither + c2p
+                                         (or 64 pens in six planes)
 Palette: 16 shifter words  ◄──$FA4040──  chosen for each frame
+         or 64 TT/Falcon   ◄──$FA4300──  one for each colour used
+Settings: speaker, colours ◄──$FA4010──  from the menu
 Sound: YM2149 registers    ◄──$FA4100──  PSG, rescaled for the YM
 ```
 
@@ -120,7 +130,7 @@ make emu RECORD=megadrive.avi          # records picture and sound until you qui
 make emu-tt                            # the same on a TT
 ```
 
-EmuMD boots EmuTOS unless you give it another TOS image with `TOS=/path/to/tos.img`. A TT needs EmuTOS's 512k image, which `make emu-tt` downloads the first time; `RECORD=` and `TOS=` work with it too.
+EmuMD boots EmuTOS unless you give it another TOS image with `TOS=/path/to/tos.img`. A TT needs EmuTOS's 512k image, which `make emu-tt` downloads the first time; `RECORD=` and `TOS=` work with it too. The same image runs a Falcon: `emu/emumd/tools/mdfw run --machine falcon --tos ~/.cache/emumd/emutos-512k-1.4/etos512uk.img`, with `-- --monitor rgb` on the end for an RGB monitor rather than VGA.
 
 Add `-V` to `emu/emumd/tools/mdfw run` to see the firmware's debug output. It's great for testing the menu, the cartridge loader and the code that talks to the ST, but the emulated Multi-device has all the speed and memory it wants, so frame rate, timing and running out of memory still need real hardware.
 

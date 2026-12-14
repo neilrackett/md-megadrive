@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * File: md_video.c
- * Description: Mega Drive scanlines -> 16-colour ST bitplanes. See
- *              md_video.h.
+ * Description: Mega Drive scanlines -> ST bitplanes, in 16 colours or 64.
+ *              See md_video.h.
  */
 
 #include "md_video.h"
@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "cart_shared.h"
+#include "fb.h"
 #include "md_draw.h"
 #include "pico.h"
 
@@ -25,6 +26,24 @@ extern void md_c2p(uint16_t *dst, const uint8_t *src, const uint8_t *src_end);
 
 #define NO_COLOUR 0xFFFFu
 
+/* Rows of a frame: ST Low's 200, or 224 in 256 colours (but for a Falcon
+ * on RGB or a TV, whose 8-plane screen is 320x200 too). */
+#define ROWS_ST 200
+#define ROWS_TALL 224
+
+/* 256 colours: six planes' worth of pens. Where a frame leaves two to
+ * spare, the overlay has the top two to itself. */
+#define PENS8 64
+#define OV_BG8 62
+#define OV_INK8 63
+
+/* An overlay borrows the picture's darkest and lightest colours unless
+ * they are closer than this (in luma(): 0..70); then, if it may, it
+ * takes a navy and a white instead. */
+#define OVERLAY_MIN_CONTRAST 20
+#define RGB_NAVY 0x002u
+#define RGB_WHITE 0x1FFu
+
 /* ------------------------------------------------------------------ */
 /* State                                                              */
 /* ------------------------------------------------------------------ */
@@ -36,10 +55,8 @@ static uint8_t s_line[MD_FB_W] __attribute__((aligned(4)));
 static uint8_t s_pens[MD_FB_W] __attribute__((aligned(4)));
 static uint16_t s_planar[MD_FB_ROW_BYTES / 2] __attribute__((aligned(4)));
 
-/* The frame's 16 colours: 9-bit RGB (r << 6 | g << 3 | b) and as ST
- * palette words. */
+/* 16 colours: the frame's palette, 9-bit RGB (r << 6 | g << 3 | b). */
 static uint16_t s_pal_rgb[16];
-static uint16_t s_pal_st[16];
 static int s_pal_count;
 static uint32_t s_pal_gen; /* bumped whenever the colours change */
 
@@ -62,6 +79,30 @@ static uint16_t s_hist_last[64];
 static int s_x0;      /* first pen column of the picture (32 for H32) */
 static int s_width;   /* picture width in pixels */
 static bool s_dither_on = true;
+static bool s_lut_stale; /* s_lut missed CRAM changes in 256-colour frames */
+
+/* 256 colours: a pen for each distinct colour, the backdrop's first. */
+static uint16_t s_p8_rgb[PENS8];
+static int s_p8_count;
+static int s_p8_limit;    /* PENS8, or OV_BG8 when the overlay has the top two */
+static uint8_t s_pen8[64]; /* pen of each CRAM index */
+
+/* The frame begun. */
+static bool s_eight;                /* six planes, streamed (fb.h) */
+static bool s_blank;                /* no picture: md_video_blank_begin() */
+static const uint16_t *s_blank_pal; /* its 16 ST palette words */
+static int s_rows;                  /* rows in it */
+static int s_yoff;                  /* its row of md_draw's row 0 */
+
+/* The overlay, and the pens it draws in. Up to two pens have their
+ * colours replaced in the frame's palette (s_fix_*). */
+static void (*s_ov_draw)(void);
+static int s_ov_y0, s_ov_y1;
+static bool s_ov_recolour;
+static uint8_t s_ov_bg, s_ov_ink;
+static int s_fix_n;
+static uint8_t s_fix_pen[2];
+static uint16_t s_fix_rgb[2];
 
 /* ------------------------------------------------------------------ */
 /* Colour arithmetic                                                  */
@@ -95,6 +136,11 @@ static inline int dist2(uint16_t a, uint16_t b) {
 
 static inline int luma(uint16_t c) {
   return 3 * RGB_R(c) + 6 * RGB_G(c) + RGB_B(c);
+}
+
+/* An ST palette word back to 9-bit RGB (the STE's extra bit dropped). */
+static inline uint16_t st_rgb(uint16_t w) {
+  return (uint16_t)((((w >> 8) & 7u) << 6) | (((w >> 4) & 7u) << 3) | (w & 7u));
 }
 
 /* ------------------------------------------------------------------ */
@@ -295,8 +341,116 @@ static void choose_palette(void) {
   }
   memcpy(s_pal_rgb, next, sizeof(s_pal_rgb));
   s_pal_count = count;
-  for (int i = 0; i < 16; i++) s_pal_st[i] = st_word(s_pal_rgb[i]);
   s_pal_gen++;
+}
+
+/* ------------------------------------------------------------------ */
+/* 256 colours                                                        */
+/* ------------------------------------------------------------------ */
+
+/* The pen for 9-bit colour `c`: the one it already has, a new one while
+ * any are left, else the nearest. A pen keeps its colour for the whole
+ * frame, as rows already sent use it. */
+static uint8_t pen8_for(uint16_t c) {
+  for (int i = 0; i < s_p8_count; i++)
+    if (s_p8_rgb[i] == c) return (uint8_t)i;
+  if (s_p8_count < s_p8_limit) {
+    s_p8_rgb[s_p8_count] = c;
+    return (uint8_t)s_p8_count++;
+  }
+  int best = 0, bd = 1 << 30;
+  for (int i = 0; i < s_p8_count; i++) {
+    const int d = dist2(c, s_p8_rgb[i]);
+    if (d < bd) {
+      bd = d;
+      best = i;
+    }
+  }
+  return (uint8_t)best;
+}
+
+/* Pens for all 64 CRAM entries, the backdrop's colour on pen 0: the ST
+ * shows pen 0 in the border, as the Mega Drive shows its backdrop. */
+static void pens8_begin(void) {
+  memset(s_p8_rgb, 0, sizeof(s_p8_rgb));
+  s_p8_limit = PENS8;
+  s_p8_rgb[0] = cram_rgb(CRAM[gwenesis_vdp_regs[7] & 63]);
+  s_p8_count = 1;
+  for (int i = 0; i < 64; i++) s_pen8[i] = pen8_for(cram_rgb(CRAM[i]));
+}
+
+/* Plane k's four bits for the four pixels of q, pixel 0 (the low byte)
+ * in the nibble's top bit: md_c2p's multiply trick. */
+#define NIB(q, k) (((((q) >> (k)) & 0x01010101u) * 0x80402010u) >> 28)
+
+/* 320 pens (0..63) to a row in six planes: each 16 pixels make six plane
+ * words, plane 0 first, the leftmost pixel in bit 15, stored as
+ * little-endian word pairs so that the cart bus presents them to the m68k
+ * in plane order. */
+static void __not_in_flash_func(c2p6)(uint32_t *dst, const uint8_t *src) {
+  for (int n = 0; n < MD_FB_W / 16; n++) {
+    uint32_t p01 = 0, p23 = 0, p45 = 0;
+    for (unsigned g = 0; g < 4u; g++) {
+      uint32_t q;
+      memcpy(&q, src, 4);
+      src += 4;
+      const unsigned sh = 12u - 4u * g;
+      p01 |= (NIB(q, 0) << sh) | (NIB(q, 1) << (sh + 16u));
+      p23 |= (NIB(q, 2) << sh) | (NIB(q, 3) << (sh + 16u));
+      p45 |= (NIB(q, 4) << sh) | (NIB(q, 5) << (sh + 16u));
+    }
+    dst[0] = p01;
+    dst[1] = p23;
+    dst[2] = p45;
+    dst += 3;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* The overlay                                                        */
+/* ------------------------------------------------------------------ */
+
+static void fix(uint8_t pen, uint16_t rgb) {
+  s_fix_pen[s_fix_n] = pen;
+  s_fix_rgb[s_fix_n] = rgb;
+  s_fix_n++;
+}
+
+/* The overlay's pens for a picture frame: the darkest colour for its
+ * boxes and the lightest for its text, so the picture round it keeps its
+ * colours. In 256 colours with two pens to spare they get pens of their
+ * own and the picture is untouched whatever their colours. */
+static void overlay_begin(void) {
+  s_fix_n = 0;
+  if (!s_ov_draw) return;
+  const uint16_t *pal = s_eight ? s_p8_rgb : s_pal_rgb;
+  const int n = s_eight ? s_p8_count : (s_pal_count > 0 ? s_pal_count : 16);
+  int d = 0, l = 0;
+  for (int i = 1; i < n; i++) {
+    if (luma(pal[i]) < luma(pal[d])) d = i;
+    if (luma(pal[i]) > luma(pal[l])) l = i;
+  }
+  if (d == l) l = (d + 1) & 15;
+  uint16_t cd = pal[d], cl = pal[l];
+  const bool flat = luma(cl) - luma(cd) < OVERLAY_MIN_CONTRAST;
+  if (flat && s_ov_recolour) {
+    cd = RGB_NAVY;
+    cl = RGB_WHITE;
+  }
+  if (s_eight && s_p8_count <= OV_BG8) {
+    s_p8_limit = OV_BG8;
+    s_ov_bg = OV_BG8;
+    s_ov_ink = OV_INK8;
+    fix(OV_BG8, cd);
+    fix(OV_INK8, cl);
+  } else {
+    s_ov_bg = (uint8_t)d;
+    s_ov_ink = (uint8_t)l;
+    if (flat && s_ov_recolour) {
+      fix((uint8_t)d, cd);
+      fix((uint8_t)l, cl);
+    }
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -312,7 +466,6 @@ void md_video_reset(void) {
   memset(s_hist_now, 0, sizeof(s_hist_now));
   memset(s_hist_last, 0, sizeof(s_hist_last));
   memset(s_pal_rgb, 0, sizeof(s_pal_rgb));
-  memset(s_pal_st, 0, sizeof(s_pal_st));
   s_pal_count = 0;
   s_pal_gen++;
   s_dirty = ~(uint64_t)0;
@@ -325,62 +478,140 @@ void md_video_set_dither(bool on) {
   s_dirty = ~(uint64_t)0;
 }
 
+void md_video_set_overlay(void (*draw)(void), int y0, int y1, bool recolour) {
+  s_ov_draw = draw;
+  s_ov_y0 = y0;
+  s_ov_y1 = y1;
+  s_ov_recolour = recolour;
+}
+
+void md_video_overlay_pens(uint8_t *bg, uint8_t *ink) {
+  *bg = s_ov_bg;
+  *ink = s_ov_ink;
+}
+
+/* The format the m68k's screen wants, and so the frame's rows. */
+static void frame_mode(void) {
+  const uint8_t mode = fb_display_mode();
+  s_eight = mode != FB_MODE_16;
+  s_rows = (s_eight && mode != FB_MODE_FALCON_RGB) ? ROWS_TALL : ROWS_ST;
+  s_yoff = (s_rows - MD_FB_H) / 2;
+}
+
 int md_video_frame_begin(int active_lines, int width) {
+  frame_mode();
+  s_blank = false;
   memcpy(s_hist_last, s_hist_now, sizeof(s_hist_now));
   memset(s_hist_now, 0, sizeof(s_hist_now));
 
-  const uint32_t gen = s_pal_gen;
-  choose_palette();
-  if (gen != s_pal_gen) s_dirty = ~(uint64_t)0;
+  if (s_eight) {
+    pens8_begin();
+    s_dirty = 0;
+    s_lut_stale = true;
+  } else {
+    const uint32_t gen = s_pal_gen;
+    choose_palette();
+    if (gen != s_pal_gen || s_lut_stale) s_dirty = ~(uint64_t)0;
+    s_lut_stale = false;
+  }
+  overlay_begin();
 
   s_width = (width > MD_FB_W) ? MD_FB_W : width;
   s_x0 = (MD_FB_W - s_width) / 2;
   gwenesis_vdp_set_buffer(s_line);
-  return (active_lines - MD_VIDEO_LINES) / 2;
+  if (s_eight) fb_stream_begin(s_rows);
+  const int top = (active_lines - s_rows) / 2;
+  return top > 0 ? top : 0;
 }
+
+void md_video_blank_begin(const uint16_t palette[16]) {
+  frame_mode();
+  s_blank = true;
+  s_blank_pal = palette;
+  s_fix_n = 0;
+  if (s_eight) fb_stream_begin(s_rows);
+}
+
+int md_video_rows(void) { return s_rows; }
 
 void __not_in_flash_func(md_video_line)(int row) {
-  /* Re-map any CRAM entry written since the last line. */
-  if (s_dirty) {
-    uint64_t d = s_dirty;
-    s_dirty = 0;
-    for (int i = 0; d; i++, d >>= 1)
-      if (d & 1u) lut_update(i);
-  }
+  if (s_blank) {
+    memset(s_pens, 0, sizeof(s_pens));
+  } else {
+    /* Re-map any CRAM entry written since the last line. */
+    if (s_dirty) {
+      uint64_t d = s_dirty;
+      s_dirty = 0;
+      for (int i = 0; d; i++, d >>= 1) {
+        if (!(d & 1u)) continue;
+        if (s_eight) s_pen8[i] = pen8_for(cram_rgb(CRAM[i]));
+        else lut_update(i);
+      }
+    }
 
-  const int py = row & 1;
-  const uint8_t *le = s_lut[py][0];
-  const uint8_t *lo = s_lut[py][1];
-  const uint8_t *src = s_line;
-  uint8_t *dst = s_pens + s_x0;
-
-  /* Sample every fourth pixel for the next frame's palette. */
-  for (int x = 0; x < s_width; x += 4) s_hist_now[src[x] & 63]++;
-
-  for (int x = 0; x < s_width; x += 2) {
-    dst[x] = le[src[x] & 63];
-    dst[x + 1] = lo[src[x + 1] & 63];
-  }
-  if (s_x0) {
-    /* H32: the border either side shows the backdrop. */
+    const uint8_t *src = s_line;
+    uint8_t *dst = s_pens + s_x0;
     const uint8_t bgi = gwenesis_vdp_regs[7] & 63;
-    memset(s_pens, le[bgi], (size_t)s_x0);
-    memset(s_pens + s_x0 + s_width, le[bgi], (size_t)s_x0);
+    uint8_t border;
+
+    /* Sample every fourth pixel for the next frame's palette. */
+    for (int x = 0; x < s_width; x += 4) s_hist_now[src[x] & 63]++;
+
+    if (s_eight) {
+      for (int x = 0; x < s_width; x++) dst[x] = s_pen8[src[x] & 63];
+      border = s_pen8[bgi];
+    } else {
+      const int py = row & 1;
+      const uint8_t *le = s_lut[py][0];
+      const uint8_t *lo = s_lut[py][1];
+      for (int x = 0; x < s_width; x += 2) {
+        dst[x] = le[src[x] & 63];
+        dst[x + 1] = lo[src[x + 1] & 63];
+      }
+      border = le[bgi];
+    }
+    if (s_x0) {
+      /* H32: the border either side shows the backdrop. */
+      memset(s_pens, border, (size_t)s_x0);
+      memset(s_pens + s_x0 + s_width, border, (size_t)s_x0);
+    }
   }
 
-  md_c2p(s_planar, s_pens, s_pens + MD_FB_W);
-  md_draw_put_row(row, s_planar);
+  const int y = row - s_yoff;
+  if (s_ov_draw && y >= s_ov_y0 && y < s_ov_y1 && y >= 0 && y < MD_FB_H) {
+    md_draw_target(s_pens, y);
+    s_ov_draw();
+  }
+
+  if (s_eight) {
+    uint8_t *slot = fb_stream_row(row);
+    if (slot) {
+      c2p6((uint32_t *)slot, s_pens);
+      fb_stream_row_done(row);
+    }
+  } else {
+    md_c2p(s_planar, s_pens, s_pens + MD_FB_W);
+    md_draw_put_row(row, s_planar);
+  }
 }
 
-const uint16_t *md_video_palette(void) { return s_pal_st; }
-
-void md_video_extreme_pens(uint8_t *dark, uint8_t *light) {
-  int d = 0, l = 0;
-  const int n = s_pal_count > 0 ? s_pal_count : 16;
-  for (int i = 1; i < n; i++) {
-    if (luma(s_pal_rgb[i]) < luma(s_pal_rgb[d])) d = i;
-    if (luma(s_pal_rgb[i]) > luma(s_pal_rgb[l])) l = i;
+void md_video_frame_end(void) {
+  if (s_eight) {
+    uint16_t rgb[CART_PAL8_ENTRIES];
+    memset(rgb, 0, sizeof(rgb));
+    if (s_blank) {
+      for (int i = 0; i < 16; i++) rgb[i] = st_rgb(s_blank_pal[i]);
+    } else {
+      memcpy(rgb, s_p8_rgb, sizeof(s_p8_rgb));
+    }
+    for (int i = 0; i < s_fix_n; i++) rgb[s_fix_pen[i]] = s_fix_rgb[i];
+    fb_stream_end(rgb);
+  } else if (s_blank) {
+    fb_frame_publish(s_blank_pal);
+  } else {
+    uint16_t pal[16];
+    for (int i = 0; i < 16; i++) pal[i] = st_word(s_pal_rgb[i]);
+    for (int i = 0; i < s_fix_n; i++) pal[s_fix_pen[i]] = st_word(s_fix_rgb[i]);
+    fb_frame_publish(pal);
   }
-  *dark = (uint8_t)d;
-  *light = (uint8_t)l;
 }

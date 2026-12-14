@@ -49,13 +49,19 @@
  *                                        is unchanged since the
  *                                        previous iteration)
  *   $FA4010  SHARED_VARIABLES    240 B  (60 indexed 4-byte slots.
- *                                        Slot 0 holds SPEAKER and
- *                                        slots 12..19 PALETTE, below
- *                                        -- the other 51 slots are
- *                                        app-free.)
+ *                                        Slots 0..2 hold SPEAKER,
+ *                                        COLOURS and the frame's
+ *                                        format, slots 12..19 PALETTE,
+ *                                        below -- the other 49 slots
+ *                                        are app-free.)
  *   $FA4010    SPEAKER             2 B  (slot 0; TT internal speaker
  *                                        on/off, see
  *                                        CART_SPEAKER_OFFSET)
+ *   $FA4014    COLOURS             2 B  (slot 1; 256 or 16 colours,
+ *                                        see CART_COLOURS_OFFSET)
+ *   $FA4018    FRAME_FORMAT        2 B  (slot 2; 16 colours or six
+ *                                        planes, then ROWS_READY: see
+ *                                        "256 colours" below)
  *   $FA4040    PALETTE            32 B  (slots 12..19; 16 ST colour
  *                                        words, applied to
  *                                        $FFFF8240.. by the m68k VBL
@@ -63,9 +69,12 @@
  *   $FA4100  YM_REGS            1024 B  (YM2149 registers 0..10 the
  *                                        m68k writes every VBL; see
  *                                        below -- 12 B used)
+ *   $FA4300    PAL8              256 B  (a 6-plane frame's 64 colours,
+ *                                        in the YM block's spare space)
  *   $FA4500  APP_FREE          15872 B  (~15.5 KB free arena, ends at
  *                                        FRAMEBUFFER)
- *   $FA8300  FRAMEBUFFER       32000 B  (320x200 4 bpp low-res)
+ *   $FA8300  FRAMEBUFFER       32000 B  (320x200 4 bpp low-res, or in 256
+ *                                        colours a ring of 133 6-plane rows)
  *   $FAFFFF  end of region
  */
 #define CART_CARTRIDGE_CODE_SIZE         0x4000  /* 16 KB cart-image budget */
@@ -82,6 +91,27 @@
  * switching bit 6 of the YM's port A (.vbl_loop in userfw.s). Must match
  * SPEAKER_ADDR in userfw.s. */
 #define CART_SPEAKER_OFFSET              CART_SHARED_VARIABLES_OFFSET  /* $4010 */
+
+/* Colours (SHARED_VARIABLES slot 1, $FA4014): one word, the menu's COLOURS
+ * setting, published by the RP every pass of its loop: 0 = 256 colours
+ * where the ST has them (a TT or a Falcon), 1 = 16 colours. Zero, as the
+ * erased region starts, is the default. The m68k puts its screen in that
+ * mode between frames (check_mode in userfw.s) and reports the mode it is
+ * in; the RP draws in whatever the report says. Must match COLOURS_ADDR
+ * in userfw.s. */
+#define CART_COLOURS_OFFSET              (CART_SHARED_VARIABLES_OFFSET + 4)  /* $4014 */
+
+/* The frame's format (SHARED_VARIABLES slot 2, $FA4018): one word, written
+ * before the frame counter is bumped. CART_FORMAT_16 for a 16-colour
+ * frame, CART_FORMAT_PLANES6 for a frame in six planes (see "256 colours"
+ * below). The m68k acknowledges a frame that is not in its mode without
+ * copying it. Then, at $FA401A, ROWS_READY: the rows of a 6-plane frame
+ * in the framebuffer so far. Must match FRAME_FORMAT_ADDR and
+ * ROWS_READY_ADDR in userfw.s. */
+#define CART_FRAME_FORMAT_OFFSET         (CART_SHARED_VARIABLES_OFFSET + 8)  /* $4018 */
+#define CART_ROWS_READY_OFFSET           (CART_SHARED_VARIABLES_OFFSET + 10) /* $401A */
+#define CART_FORMAT_16                   0u
+#define CART_FORMAT_PLANES6              1u
 
 /* 16-entry ST palette published by the RP, applied by the m68k VBL
  * handler to $FFFF8240..$FFFF825E each frame. Format: 16 contiguous
@@ -110,8 +140,9 @@
  * are always set, as TOS leaves them.
  *
  * It sits where the template's 1 KB audio buffer did, so the offsets of
- * everything after it are unchanged; the rest of that kilobyte is
- * unused. Must match YM_REGS_ADDR in userfw.s. */
+ * everything after it are unchanged. The 64 colours of a 6-plane frame
+ * use 256 bytes of the rest (CART_PAL8_OFFSET, below). Must match
+ * YM_REGS_ADDR in userfw.s. */
 #define CART_YM_REGS_OFFSET                                                   \
   (CART_SHARED_VARIABLES_OFFSET + (CART_SHARED_VARIABLES_SLOTS * 4))
 #define CART_YM_REGS_COUNT               11
@@ -199,6 +230,48 @@
  * in the middle of copying it. See fb_frame_acquire() in fb.c and
  * FRAMEACK_WINDOW_BASE in userfw.s. */
 #define CART_FRAME_ACK_WINDOW         0x8400u /* $FB8400, low 16 bits */
+
+/* ---------------------------------------------------------------------
+ * 256 colours: TT Low, or a Falcon's 8-plane modes
+ *
+ * On a TT or a Falcon the m68k can put the screen in an 8-plane mode, and
+ * a frame then crosses as six bitplanes: 64 pens, one for each entry of
+ * the Mega Drive's colour RAM, so every colour of every line is exact. A
+ * row is 320 pixels in 20 groups of 16, each group six plane words (plane
+ * 0 first, the leftmost pixel in bit 15): 240 bytes. The m68k puts them
+ * in planes 0-5 of each 16-byte group of its page; planes 6 and 7 stay
+ * clear, so pens 64-255 are never shown.
+ *
+ * A frame is 224 rows (a TT; a Falcon on VGA) or 200 (a Falcon on RGB or
+ * a TV): more than the framebuffer holds, so it streams through it. The
+ * framebuffer is a ring of CART_RING_ROWS rows, row r in slot r % ring,
+ * in natural order (no chunk reversal: this copy runs forwards).
+ *
+ *   1. The RP writes FRAME_FORMAT = CART_FORMAT_PLANES6 and ROWS_READY =
+ *      0, then bumps the frame counter.
+ *   2. Each row goes into its slot as the VDP draws it, and ROWS_READY
+ *      is then raised -- but a slot is only written once the m68k has
+ *      copied the row it held before: the m68k reports the rows of the
+ *      frame it has copied with a read at CART_ROWS_ACK_WINDOW + that
+ *      count, after every batch.
+ *   3. After the last row the frame's 64 colours go to CART_PAL8_OFFSET,
+ *      and only then is ROWS_READY set to the frame's rows.
+ *   4. With every row copied, the m68k latches the colours, flips, and
+ *      acknowledges the frame at CART_FRAME_ACK_WINDOW as for 16 colours.
+ *      It starts on the next frame once the page it flipped to is on
+ *      screen.
+ *
+ * Colours, one per pen:
+ *   TT:     words 0000RRRR GGGGBBBB, as $FF8400 takes them.
+ *   Falcon: longs RRRRRR00 GGGGGG00 00000000 BBBBBB00, as $FF9800 does
+ *           (written with cart_asM68kLong).
+ * Mirrored as PAL8_ADDR, ROW8_BYTES, RING_ROWS and ROWSACK_WINDOW_BASE in
+ * userfw.s. */
+#define CART_PLANES6_ROW_BYTES        240
+#define CART_RING_ROWS                (CART_FRAMEBUFFER_SIZE / CART_PLANES6_ROW_BYTES) /* 133 */
+#define CART_ROWS_ACK_WINDOW          0x8C00u /* $FB8C00, low 16 bits */
+#define CART_PAL8_OFFSET              (CART_YM_REGS_OFFSET + 0x200) /* $4300 */
+#define CART_PAL8_ENTRIES             64
 
 /* RP→m68k command sentinel values. The m68k polls the longword at
  * CART_CMD_SENTINEL_OFFSET; non-zero values steer it out of the

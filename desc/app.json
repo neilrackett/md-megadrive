@@ -16,7 +16,8 @@
     "STE",
     "MegaST",
     "MegaSTE",
-    "TT"
+    "TT",
+    "Falcon"
   ],
   "binary": "https://downloads.neilrackett.com/md-megadrive/<APP_UUID>.uf2",
   "md5": "<BINARY_MD5_HASH>",

@@ -15,10 +15,12 @@
  *
  * Display: the VDP draws one line at a time and md_video converts each
  * one straight into the cartridge framebuffer -- 16 colours chosen per
- * frame, the rest dithered -- so there is no frame buffer in RP RAM at
- * all. A frame is only drawn when the ST has finished copying the last
- * one (fb.h); the frames in between are emulated without drawing, which
- * keeps the game at full speed whatever the display manages.
+ * frame, the rest dithered, or on a TT or a Falcon 256-colour screen
+ * every colour exact -- so there is no frame buffer in RP RAM at all. A
+ * frame is only drawn when the ST has finished copying the last one
+ * (fb.h); the frames in between are emulated without drawing, which
+ * keeps the game at full speed whatever the display manages. The menu is
+ * drawn onto the rows as they go, over the paused game drawn again.
  *
  * Cartridges are far too big for RAM, so the selected image is
  * programmed into the ROM_TEMP flash window, byte-swapped into the
@@ -171,13 +173,13 @@ static bool s_menu_active = true;
 static bool s_about_active;
 static int s_selected;       /* >= 0 game, < 0 settings item */
 static uint32_t s_menu_left_us;
-static uint16_t s_ov_pal[16]; /* the palette while the menu is over a game */
-static uint8_t s_ov_bg = PEN_PANEL, s_ov_ink = PEN_TEXT;
+static const char *s_loading_name; /* the cartridge draw_loading() shows */
 
 static uint32_t s_sound = 1;
 static uint32_t s_dither = 1;
 static uint32_t s_show_perf;
 static uint32_t s_tt_speaker;
+static uint32_t s_colours16; /* 16 colours even where 256 are possible */
 
 static uint8_t s_key_pad;   /* MD_* held on the keyboard */
 static uint8_t s_key_latch; /* pressed since the last frame, even if let go */
@@ -225,16 +227,18 @@ static void text_centred_row(int row, uint8_t pen, const char *s) {
   md_draw_text(MD_FB_W / 2, row * MD_CELL_H, pen, s, FONT_ALIGN_CENTER);
 }
 
-/* The menu's TT speaker setting, for the m68k to apply at its next VBL
- * (userfw.s acts only on a TT, and only when the value changes). */
-static void publish_tt_speaker(void) {
-  volatile uint16_t *spk =
-      (volatile uint16_t *)((uint8_t *)&__rom_in_ram_start__ +
-                            CART_SPEAKER_OFFSET);
-  *spk = (uint16_t)(s_tt_speaker != 0);
+/* The menu's settings the m68k acts on: the TT speaker, at its next VBL
+ * (userfw.s acts only on a TT, and only when the value changes), and the
+ * colours, between frames. */
+static void publish_settings(void) {
+  uint8_t *cart = (uint8_t *)&__rom_in_ram_start__;
+  *(volatile uint16_t *)(cart + CART_SPEAKER_OFFSET) = (uint16_t)(s_tt_speaker != 0);
+  *(volatile uint16_t *)(cart + CART_COLOURS_OFFSET) = (uint16_t)(s_colours16 != 0);
 }
 
 static bool is_tt(void) { return (fb_machine_caps() & FB_CAPS_TT) != 0; }
+static bool is_falcon(void) { return (fb_machine_caps() & FB_CAPS_FALCON) != 0; }
+static bool can_256(void) { return (fb_machine_caps() & FB_CAPS_256) != 0; }
 
 /* Wait for the framebuffer, pumping the ST's reports meanwhile. Gives up
  * after fb.c's own timeout, so this cannot hang. */
@@ -377,13 +381,25 @@ static bool flash_cartridge(FIL *f, uint32_t file_size, bool smd) {
   return done >= size;
 }
 
+/* A frame with no picture, the overlay's alone, in the menu's colours. */
+static void show_blank(void) {
+  md_video_blank_begin(MenuPalette);
+  const int rows = md_video_rows();
+  for (int r = 0; r < rows; r++) md_video_line(r);
+  md_video_frame_end();
+}
+
+static void loading_overlay(void) {
+  text_centred_row(11, PEN_TITLE, "LOADING");
+  text_centred_row(13, PEN_TEXT, s_loading_name);
+  text_centred_row(15, PEN_DIM, "WRITING CARTRIDGE TO FLASH...");
+}
+
 static void draw_loading(const char *name) {
   acquire_blocking();
-  md_draw_clear(PEN_BG);
-  text_centred_row(11, PEN_TITLE, "LOADING");
-  text_centred_row(13, PEN_TEXT, name);
-  text_centred_row(15, PEN_DIM, "WRITING CARTRIDGE TO FLASH...");
-  fb_frame_publish(MenuPalette);
+  s_loading_name = name;
+  md_video_set_overlay(loading_overlay, 0, MD_FB_H, false);
+  show_blank();
   /* Let the ST show it before the flash work starts. */
   acquire_blocking();
 }
@@ -459,28 +475,50 @@ static void load_game(int index) {
 
 /* ================================= Menu ================================== */
 
-#define UI_ITEM_TT_SPEAKER 0 /* on a TT only, so it must stay first */
-#define UI_ITEM_SOUND 1
-#define UI_ITEM_DITHER 2
-#define UI_ITEM_PERF 3
-#define UI_ITEM_RESET 4
-#define UI_ITEM_ABOUT 5
-#define UI_ITEM_EXIT 6
-#define UI_ITEM_COUNT 7
+#define UI_ITEM_TT_SPEAKER 0
+#define UI_ITEM_COLOURS 1
+#define UI_ITEM_SOUND 2
+#define UI_ITEM_DITHER 3
+#define UI_ITEM_PERF 4
+#define UI_ITEM_RESET 5
+#define UI_ITEM_ABOUT 6
+#define UI_ITEM_EXIT 7
+#define UI_ITEM_COUNT 8
 
-/* The settings shown are UI_ITEM_* from ui_first_item() on: TT SPEAKER
- * only once the m68k has reported a TT. A selection < 0 (-1 being the
- * row next to the cartridges) maps to its item with sel_to_item(). The
- * TT report never goes away once made, so a selection stays valid. */
-static int ui_first_item(void) { return is_tt() ? 0 : 1; }
-static int ui_item_count(void) { return UI_ITEM_COUNT - ui_first_item(); }
-static int sel_to_item(int sel) { return -sel - 1 + ui_first_item(); }
+/* Not every item is there on every machine: TT SPEAKER only once the m68k
+ * has reported a TT, COLOURS only where 256 colours are possible, and
+ * DITHER only in 16 colours (with 256 there is nothing to dither). A
+ * selection < 0 (-1 being the row next to the cartridges) is the
+ * (-sel)th item shown, counting up from UI_ITEM_TT_SPEAKER. COLOURS sits
+ * below DITHER, so switching it leaves the selection where it was. */
+static bool ui_shown(int item) {
+  switch (item) {
+    case UI_ITEM_TT_SPEAKER: return is_tt();
+    case UI_ITEM_COLOURS: return can_256();
+    case UI_ITEM_DITHER: return !can_256() || s_colours16;
+    default: return true;
+  }
+}
+
+static int ui_item_count(void) {
+  int n = 0;
+  for (int i = 0; i < UI_ITEM_COUNT; i++) n += ui_shown(i);
+  return n;
+}
+
+static int sel_to_item(int sel) {
+  int k = -sel - 1;
+  for (int i = 0; i < UI_ITEM_COUNT; i++)
+    if (ui_shown(i) && k-- == 0) return i;
+  return UI_ITEM_EXIT;
+}
 
 static const char *const OnOff[2] = {"OFF", "ON"};
 
 static const char *settings_label(int item) {
   switch (item) {
     case UI_ITEM_TT_SPEAKER: return "TT SPEAKER";
+    case UI_ITEM_COLOURS: return "COLOURS";
     case UI_ITEM_SOUND: return "SOUND";
     case UI_ITEM_DITHER: return "DITHER";
     case UI_ITEM_PERF: return "TIMINGS";
@@ -494,6 +532,7 @@ static const char *settings_label(int item) {
 static const char *settings_value(int item) {
   switch (item) {
     case UI_ITEM_TT_SPEAKER: return OnOff[s_tt_speaker ? 1 : 0];
+    case UI_ITEM_COLOURS: return s_colours16 ? "16" : "256";
     case UI_ITEM_SOUND: return OnOff[s_sound ? 1 : 0];
     case UI_ITEM_DITHER: return OnOff[s_dither ? 1 : 0];
     case UI_ITEM_PERF: return OnOff[s_show_perf ? 1 : 0];
@@ -536,6 +575,7 @@ static void ui_adjust(int dir) {
   const uint32_t on = dir > 0;
   switch (sel_to_item(s_selected)) {
     case UI_ITEM_TT_SPEAKER: s_tt_speaker = on; break;
+    case UI_ITEM_COLOURS: s_colours16 = !on; break;
     case UI_ITEM_SOUND: s_sound = on; break;
     case UI_ITEM_DITHER:
       s_dither = on;
@@ -604,11 +644,12 @@ struct menu_style {
   uint8_t ink; /* text, the strip and the selection bar */
 };
 
+/* Over a game, the two pens md_video lends the overlay; on a clear
+ * screen, the menu's own. */
 static struct menu_style menu_style_now(void) {
   struct menu_style st;
   if (s_loaded) {
-    st.bg = s_ov_bg;
-    st.ink = s_ov_ink;
+    md_video_overlay_pens(&st.bg, &st.ink);
   } else {
     st.bg = PEN_PANEL;
     st.ink = PEN_TEXT;
@@ -644,6 +685,8 @@ static void draw_box(const struct menu_style *st, bool more_above,
 }
 
 static void draw_menu(const struct menu_style *st) {
+  /* An item may have gone (DITHER, when COLOURS is switched to 256). */
+  if (s_selected < -ui_item_count()) s_selected = -ui_item_count();
   const int total = menu_rows_total();
   int first = sel_to_row(s_selected) - MENU_ROWS / 2;
   if (first > total - MENU_ROWS) first = total - MENU_ROWS;
@@ -703,8 +746,10 @@ static void draw_about(const struct menu_style *st) {
   buf[0] = '\0';
   str_append(buf, sizeof(buf), s_loaded ? (s_pal ? "PAL 50HZ" : "NTSC 60HZ")
                                         : "NO CARTRIDGE");
-  str_append(buf, sizeof(buf), is_tt() ? " ON A TT" : "");
+  str_append(buf, sizeof(buf), is_tt() ? " ON A TT" : is_falcon() ? " ON A FALCON" : "");
   menu_centred(y++, st->ink, buf);
+  menu_centred(y++, st->ink,
+               fb_display_mode() == FB_MODE_16 ? "16 COLOURS" : "256 COLOURS");
 
   buf[0] = '\0';
   str_append(buf, sizeof(buf), "EMU ");
@@ -716,42 +761,18 @@ static void draw_about(const struct menu_style *st) {
   menu_centred(MENU_ROWS - 1, st->ink, "PRESS ANY KEY");
 }
 
+/* The menu or the About page, drawn onto each row of the box. Over a
+ * game it borrows two of the picture's pens (md_video_overlay_pens()): the
+ * darkest for the box, the lightest for the text. */
 static void draw_overlay(void) {
   const struct menu_style st = menu_style_now();
   if (s_about_active) draw_about(&st);
   else draw_menu(&st);
 }
 
-/* Brightness of an ST palette word (3-bit channels; the STE's extra bit
- * is ignored). */
-static int st_luma(uint16_t w) {
-  return 3 * ((w >> 8) & 7) + 6 * ((w >> 4) & 7) + (w & 7);
-}
-
-#define OVERLAY_MIN_CONTRAST 20
-
-/* The menu over a game borrows two of its sixteen pens: the darkest for
- * the box, the lightest for the text, keeping the colours they have so
- * the picture round the box is unchanged. With no real contrast to
- * borrow (a black screen, a fade), the two take the menu's navy and
- * white instead. */
-static void choose_overlay_pens(void) {
-  memcpy(s_ov_pal, md_video_palette(), sizeof(s_ov_pal));
-  uint8_t dark, light;
-  md_video_extreme_pens(&dark, &light);
-  if (dark == light) light = (uint8_t)((dark + 1) & 15);
-  s_ov_bg = dark;
-  s_ov_ink = light;
-  if (st_luma(s_ov_pal[light]) - st_luma(s_ov_pal[dark]) < OVERLAY_MIN_CONTRAST) {
-    s_ov_pal[dark] = MenuPalette[PEN_PANEL];
-    s_ov_pal[light] = MenuPalette[PEN_TEXT];
-  }
-}
-
 static void open_menu(void) {
   s_menu_active = true;
   s_about_active = false;
-  if (s_loaded) choose_overlay_pens();
 }
 
 static void toggle_menu(void) {
@@ -896,7 +917,8 @@ void gwenesis_io_get_buttons(void) {
 
 /* One frame of the console, Gwenesis's loop line by line: the 68000 and
  * the Z80 for a line each, then the line's interrupts. With `draw`, the
- * 200 lines the ST shows are rendered and converted as they come. */
+ * lines the ST shows are rendered and converted as they come, and the
+ * frame is published the moment the last is done. */
 static void __not_in_flash_func(run_frame)(bool draw) {
   int hint_counter = gwenesis_vdp_regs[10];
   screen_width = REG12_MODE_H40 ? 320 : 256;
@@ -909,7 +931,7 @@ static void __not_in_flash_func(run_frame)(bool draw) {
   int top = 0, bottom = 0;
   if (draw) {
     top = md_video_frame_begin(screen_height, screen_width);
-    bottom = top + MD_VIDEO_LINES;
+    bottom = top + md_video_rows();
   }
 
   zclk = 0;
@@ -922,6 +944,7 @@ static void __not_in_flash_func(run_frame)(bool draw) {
     if (scan_line >= top && scan_line < bottom) {
       gwenesis_vdp_render_line(scan_line);
       md_video_line(scan_line - top);
+      if (scan_line == bottom - 1) md_video_frame_end();
     }
 
     /* The line counter reloads on these lines. */
@@ -981,6 +1004,9 @@ static void account(uint32_t emu_us, bool drawn) {
   }
 }
 
+/* The TIMINGS readout, drawn onto the top rows of the frame. */
+#define PERF_H (MD_CELL_H + 1)
+
 static void draw_perf(void) {
   char buf[TEXT_COLS + 1];
   buf[0] = '\0';
@@ -991,8 +1017,8 @@ static void draw_perf(void) {
   str_append(buf, sizeof(buf), " SHOW ");
   append_x10(buf, sizeof(buf), s_perf_show_x10);
   uint8_t dark, light;
-  md_video_extreme_pens(&dark, &light);
-  md_draw_fill_rect(0, 0, md_draw_text_width(buf) + 2, MD_CELL_H + 1, dark);
+  md_video_overlay_pens(&dark, &light);
+  md_draw_fill_rect(0, 0, md_draw_text_width(buf) + 2, PERF_H, dark);
   text(1, 1, light, buf);
 }
 
@@ -1011,9 +1037,12 @@ static void play(void) {
   else s_pad = (uint8_t)(s_key_pad | s_key_latch | pad_state());
   s_key_latch = 0;
 
-  const uint32_t t0 = time_us_32();
+  md_video_set_overlay(s_show_perf ? draw_perf : NULL, 0, PERF_H, false);
+  /* Emulation time only: not a 256-colour frame's waits for the ST to
+   * take its rows. */
+  const uint32_t t0 = time_us_32(), w0 = fb_stream_wait_us();
   run_frame(free);
-  account(time_us_32() - t0, free);
+  account(time_us_32() - t0 - (fb_stream_wait_us() - w0), free);
   md_sound_frame(s_sound != 0);
 
   s_due += s_frame_us;
@@ -1021,29 +1050,34 @@ static void play(void) {
    * race through it. */
   if ((int32_t)(time_us_32() - s_due) > (int32_t)(4u * s_frame_us))
     s_due = time_us_32();
+}
 
-  if (free) {
-    if (s_show_perf) draw_perf();
-    fb_frame_publish(md_video_palette());
+/* The paused game's picture, drawn again from the VDP as it stands: the
+ * framebuffer has room for a 16-colour frame but not a 256-colour one, so
+ * the menu is always drawn onto a fresh copy. What the game changes in
+ * the middle of a frame (a palette or a scroll split) is not there. */
+static void render_paused(void) {
+  gwenesis_vdp_render_config();
+  const int top = md_video_frame_begin(screen_height, screen_width);
+  const int rows = md_video_rows();
+  for (int r = 0; r < rows; r++) {
+    gwenesis_vdp_render_line(top + r);
+    md_video_line(r);
   }
+  md_video_frame_end();
 }
 
 /* The menu or About page: over the paused game, or on a clear screen. */
 static void show_menu(void) {
   md_sound_frame(false);
   if (!fb_frame_acquire()) return;
-  if (s_loaded) {
-    draw_overlay();
-    fb_frame_publish(s_ov_pal);
-  } else {
-    md_draw_clear(PEN_BG);
-    draw_overlay();
-    fb_frame_publish(MenuPalette);
-  }
+  md_video_set_overlay(draw_overlay, MENU_Y, MENU_Y + MENU_H, true);
+  if (s_loaded) render_paused();
+  else show_blank();
 }
 
 void megadrive_poll(void) {
-  publish_tt_speaker();
+  publish_settings();
   poll_xpad_menu_toggle();
   if (s_menu_active || s_about_active || !s_loaded) {
     drive_menu_from_pad();
