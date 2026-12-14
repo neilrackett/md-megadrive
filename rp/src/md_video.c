@@ -44,6 +44,14 @@ extern void md_c2p(uint16_t *dst, const uint8_t *src, const uint8_t *src_end);
 #define RGB_NAVY 0x002u
 #define RGB_WHITE 0x1FFu
 
+/* 16 colours: a sprite pixel counts this many times over when the
+ * palette is chosen. The characters are small next to the scenery and
+ * would otherwise lose their colours to it (Sonic his blue and his red
+ * shoes). Measured against the exact colours, x8 more than halves the
+ * error on Sonic, at a cost to the scenery: the frame as a whole is
+ * 20-80% further off, most where a sprite is large. */
+#define SPRITE_WEIGHT 8u
+
 /* ------------------------------------------------------------------ */
 /* State                                                              */
 /* ------------------------------------------------------------------ */
@@ -73,8 +81,8 @@ static uint32_t s_dither[512] __cart_app_free("dither");
 
 /* How much each CRAM index was used in the last frame drawn (sampled),
  * and in this one so far. */
-static uint16_t s_hist_now[64];
-static uint16_t s_hist_last[64];
+static uint32_t s_hist_now[64];
+static uint32_t s_hist_last[64];
 
 static int s_x0;      /* first pen column of the picture (32 for H32) */
 static int s_width;   /* picture width in pixels */
@@ -242,8 +250,8 @@ static uint32_t palette_error(const uint16_t *pal, int pn, const uint16_t *cols,
 
 static void choose_palette(void) {
   /* The distinct colours in CRAM, weighted by how much the last frame
-   * used them. On the first frame of a game nothing has been seen yet,
-   * so every entry counts the same. */
+   * used them, sprites SPRITE_WEIGHT times over. On the first frame of a
+   * game nothing has been seen yet, so every entry counts the same. */
   uint16_t cols[64];
   uint32_t w[64];
   int n = 0;
@@ -554,8 +562,10 @@ void __not_in_flash_func(md_video_line)(int row) {
     const uint8_t bgi = gwenesis_vdp_regs[7] & 63;
     uint8_t border;
 
-    /* Sample every fourth pixel for the next frame's palette. */
-    for (int x = 0; x < s_width; x += 4) s_hist_now[src[x] & 63]++;
+    /* Sample every fourth pixel for the next frame's palette, a sprite's
+     * (the VDP marks its pixels PIXATTR_SPRITE) SPRITE_WEIGHT times. */
+    for (int x = 0; x < s_width; x += 4)
+      s_hist_now[src[x] & 63] += (src[x] & PIXATTR_SPRITE) ? SPRITE_WEIGHT : 1u;
 
     if (s_eight) {
       for (int x = 0; x < s_width; x++) dst[x] = s_pen8[src[x] & 63];
