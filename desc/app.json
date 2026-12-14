@@ -1,7 +1,7 @@
 {
   "uuid": "<APP_UUID>",
-  "name": "MD/MegaDrive: Mega Drive Emulator",
-  "description": "MD/MegaDrive turns your Atari ST into a Mega Drive, powered by your SidecarTridge Multi-device! Copy your own cartridge images (.bin, .md, .gen or .smd) to the /megadrive folder on your SD card, then play them with the ST keyboard or joystick. Find out more at <a href=\"https://neilrackett.com/atarist/md-megadrive\">neilrackett.com</a>.",
+  "name": "MD/MegaDrive: Sega Mega Drive (Genesis) Emulator",
+  "description": "Turn your Atari ST into a Sega Mega Drive (Genesis) with MD/MegaDrive, powered by your SidecarTridge Multi-device! Copy your own cartridge images (.bin, .md, .gen or .smd) to the /megadrive folder on your SD card, then play them with the ST keyboard or joystick. Find out more at <a href=\"https://neilrackett.com/atarist/md-megadrive\">neilrackett.com</a>.",
   "image": "https://downloads.neilrackett.com/md-megadrive.webp",
   "tags": [
     "Emulation",
