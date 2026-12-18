@@ -1,30 +1,26 @@
 # MD/MegaDrive
 
-<img src="desc/hero.webp" width="640" height="400" alt="MD/MegaDrive with menu open" />
+<img src="desc/hero.webp" width="640" height="448" alt="MD/MegaDrive with menu open" />
 
 Microfirmware for the [SidecarTridge Multi-device](https://sidecartridge.com) by [Neil Rackett](https://neilrackett.com/atarist)
 
 ## Introduction
 
-MD/MegaDrive turns your Atari ST into a Sega Mega Drive, powered by your SidecarTridge Multi-device!
+MD/MegaDrive turns your Atari ST into a Sega Mega Drive (Genesis), powered by your SidecarTridge Multi-device!
 
-The whole console runs on the SidecarT: its 68000, its Z80, the VDP that draws the picture and the PSG that makes the sound. Your ST shows the result and does the listening, from the keyboard, a joystick or the mouse.
+The whole console runs on the SidecarT, while your ST shows the picture, plays the sound and reads the keyboard, joystick and mouse. It works on an ST, STE, MegaST, MegaSTE, TT or Falcon.
 
-The Mega Drive and the ST choose their colours from the same 512, so every colour a game uses is one your ST can show exactly; the catch is that the Mega Drive puts up to 61 on screen at once and the ST only 16. So MD/MegaDrive picks the best 16 for every frame from what's actually being shown, and shows every other colour as the nearest of them. The characters get first call on them: Sonic is small next to Green Hill, and would otherwise lose his blue and his red shoes to the scenery. The choice is made over the last few frames and held steady, so the picture doesn't flicker as the game scrolls or as things on screen animate.
+An ST shows 16 colours at once where the Mega Drive shows up to 61, so MD/MegaDrive picks the best 16 for every frame, giving the characters first call so Sonic keeps his blue. A TT or a Falcon has colours to spare, so there games look exactly as they would on the real console. Most games are a little taller than the ST's screen, so a few lines are trimmed from the top and bottom, unless you have a TT, a Falcon on a VGA monitor, or an ST or STE with 1 MB and the **Overscan** setting turned on.
 
-A TT or a Falcon has no such problem: its 256-colour screen has room for every colour the Mega Drive can show at once, so there the picture is exactly what the console would draw, with no dithering at all.
+Sound effects and some of the music play on your ST's own sound chip. The Mega Drive's FM chip, which plays most of its music, isn't emulated, so a lot of the music is missing.
 
-The ST's screen is 320x200 and most Mega Drive games draw 320x224, so 12 lines are cropped from the top and the bottom; a game that's 256 pixels wide sits in the middle with a border either side. In 256 colours a TT, or a Falcon on a VGA monitor, shows all 224 lines, and so can an ST or STE with 1 MB or more, by opening the top border (see **Overscan** below).
-
-Sound is the Mega Drive's PSG (an SN76489, a simple three-voice sound chip much like the ST's own), played on the ST's YM2149. The FM chip (the YM2612) isn't played, which is where most Mega Drive music lives, so you'll hear the PSG's parts: some of the tunes, the percussion and a good many of the sound effects.
-
-Any cartridge image in `.bin`, `.md`, `.gen` or `.smd` format can be played, just drop them into the `/megadrive` folder of your SD card and they'll appear on the menu. They need to be 640 KB (5 Mbit) or smaller, which covers the original Sonic the Hedgehog and plenty of the early titles, but not 1 MB games like Sonic 2; larger files are left off the menu. No BIOS ROM is needed. You'll need to dump commercial titles from your own cartridges.
+Any cartridge image in `.bin`, `.md`, `.gen` or `.smd` format can be played, just drop them into the `/megadrive` folder of your SD card and they'll appear on the menu. They need to be 640 KB (5 Mbit) or smaller, which covers the original Sonic the Hedgehog and plenty of the early titles, but not 1 MB games like Sonic 2. No BIOS ROM is needed. You'll need to dump commercial titles from your own cartridges.
 
 Ported from bzhxx's [Gwenesis](https://github.com/bzhxx/gwenesis), via xrip's [pico-megadrive](https://github.com/xrip/pico-megadrive), so a massive thank you to both of them for their fantastic work!
 
 ## Controls
 
-The Mega Drive pad is four directions plus **A**, **B**, **C** and **Start**. The cursor keys and a joystick in port 1 both drive the d-pad, the three buttons sit on Z, X and C in the same order as on the pad, and the keys around the cursors do the same jobs for anyone who'd rather keep one hand there.
+The Mega Drive pad is four directions plus **A**, **B**, **C** and **Start**. The cursor keys or a joystick in port 1 are the d-pad, and A, B and C sit on Z, X and C, in the same order as on the pad.
 
 | Context | Key                                | Joystick                  | Action                        |
 | ------- | ---------------------------------- | ------------------------- | ----------------------------- |
@@ -39,37 +35,29 @@ The Mega Drive pad is four directions plus **A**, **B**, **C** and **Start**. Th
 |         | Return / Enter / Space / Insert    | Fire                      | Select                        |
 |         | Esc                                |                           | Close the menu                |
 
-A joystick in port 1 is the d-pad, and its fire button is B, the one most games use most. The mouse's buttons add the others: the right one is wired to the joystick's fire, so it's B as well, and the left one is C. That leaves A and Start on the keyboard.
+The menu opens over the game, which pauses until you close it. The settings sit above the cartridge list:
 
-The menu is a box in the middle of the screen, laid out like a MiSTer's on-screen display with the title running up a bar down its left-hand side. With a cartridge running it sits over the game, which pauses until you close it. In 16 colours they all belong to the game, so the menu borrows the game's own darkest and lightest rather than bringing its own, and the picture around it stays as it was. (The paused picture is drawn again from the console as it stands, so an effect a game makes part-way down the screen, like Sonic's water, isn't in it.)
-
-The settings sit above the cartridge list:
-
-- **Sound** turns the PSG on or off.
-- **Dither** is off by default; turn it on to mix two of the frame's 16 colours in a fine pattern where neither is close, rather than taking the nearest. It can get closer to a colour from a distance, but small things, Sonic included, come out speckled. It's only there in 16 colours.
-- **Timings** puts the emulator's figures in the top-left corner: how long a frame takes to emulate, how many frames a second it runs, and how many of them your ST shows.
+- **Sound** turns the sound on or off.
+- **Dither** (ST and STE only, off by default) mixes two colours in a fine pattern where neither is a close match. It can look closer from a distance, but small sprites come out speckled.
+- **Timings** shows how fast the emulator is running in the top-left corner.
 - **Reset game** presses the console's reset button.
-- **About** shows the version, the credits and whether the cartridge is running as a PAL or an NTSC console.
-- **Help** lists the controls: the keys, joystick and mouse buttons for each of the Mega Drive's, and the key for the menu.
+- **About** shows the version, the credits and whether the game is running as a PAL or an NTSC console.
+- **Help** lists the controls.
 - **Exit to GEM** quits back to the desktop.
 
-On an ST, STE, MegaST or MegaSTE with 1 MB or more, **Overscan** turned on opens the top border, so the picture starts 29 lines higher and the screen has room for all 224 of a game's lines. It's off by default, as it's still being tried out on real hardware: if your monitor can't show that far up, or the picture ever jumps for a frame, turn it off again. The screen goes back to how TOS had it when you exit.
+On an ST, STE, MegaST or MegaSTE with 1 MB or more, **Overscan** (off by default) opens the top border, so the whole of the game's picture fits on screen. If your monitor can't show that far up, just turn it off again.
 
-On a TT, a **TT speaker** setting turns the TT's internal speaker on or off (off by default); it goes back to how TOS had it when you exit.
+On a TT, **TT speaker** turns the TT's internal speaker on or off (off by default).
 
-Each cartridge runs as the console it asks for. One that will run on a European console gets a PAL Mega Drive at 50 Hz, the same rate as your ST's screen; an NTSC-only one runs at 60 Hz, at the speed it was written for.
+A game that runs on a European Mega Drive plays at 50 Hz, the same rate as your ST's screen; one made only for American or Japanese consoles plays at 60 Hz, at the speed it was written for.
 
 Loading a cartridge writes it into the SidecarT's flash, so it takes a few seconds; the screen holds on `LOADING` until it's done.
 
 ## Speed
 
-It takes your ST most of a VBL to copy a whole screen, and the SidecarT can't draw the next one until it has, so on an ST or STE you'll see a new frame every other VBL: 25 frames a second. The game itself keeps running at full speed, as far as the SidecarT can manage, with the frames in between played but not shown, so sound and game speed stay right. Where the SidecarT can't keep up the game slows down rather than skipping, and **Timings** will tell you.
+Your ST shows up to 25 frames a second, as copying each frame to the screen takes it most of a screen refresh. The game itself keeps running at full speed, so it plays and sounds right, and if the SidecarT can't keep up, the game slows down rather than skipping. **Timings** shows how it's doing.
 
-A 256-colour frame has more to copy, six bitplanes rather than four and up to 224 lines, but a TT or a Falcon copies each line as soon as the SidecarT has drawn it rather than waiting for the whole frame, so how many frames a second it shows is for the hardware to tell us.
-
-An overscan frame is 224 lines too, which takes an ST a little longer than a VBL to copy, so it shows 25 frames a second at best. It's copied a line at a time as well, while the SidecarT draws the rest, so on real hardware it should be no slower than a 200-line one.
-
-This is a first release, and how fast each game runs on real hardware is what it's here to find out.
+This is an early release, and how fast each game runs on real hardware is still being found out.
 
 ## Installation
 
