@@ -313,15 +313,25 @@ ticks late or the video counter (`$FFFF8205/07/09`) has left the page's
 start, writes 60 Hz, so the GLUE's test in lines 25-33 starts the picture
 at line 34; then it waits (bounded) for Timer B, counting Display Enable
 ends with its interrupt off, to see line 34 end, and writes 50 Hz again.
+Whatever happened, it leaves Timer B running as a stopwatch (delay mode,
+/64), which reads 84 at the next VBL if that VBL is on time.
+`userfw_vbl`, at IPL 7 while it arms the timers, starts Timer A a tick
+and a quarter sooner for each tick the VBL is late (up to 12), and the
+ISR's 4 ticks are counted from that (`UFW_OVSC_TACNT`). Every close of
+the border (OVERSCAN off, the exit) ends with `shifter_reseed`, a moment
+of high resolution after a VBL, which resets the Shifter's plane phase
+in case a sync change left it rotated.
 229 rows are fetched, lines 34-262; row 0 shows the border colour, so the
 picture is rows 3-226 of the 228 shown. A late frame is an ordinary one,
 row 0 at line 63. Pages: `UFW8_PAGE_A` (`$78000`) and `UFW4_PAGE_B`
 (`$81000`), `$9000` each, both counted as a page start by the ISR. Boot
 saves `$FFFF820A` (`UFW_SYNC_SAVE`); switching back to 16 colours and the
 exit put it back, and the former turns Timer A off. The base's LOW byte is
-only written where `_VDO` says there is one (`clear_base_low`). Hatari
-opens the border; how it fares on a real ST, STE and Mega STE (16 MHz) is
-what hardware will tell.
+only written where `_VDO` says there is one (`clear_base_low`). It works
+on a real Mega STE, switched on mid-game. Before the stopwatch, IPL 7 and
+the reseed went in, the same switch left that machine's screen black, while
+Hatari showed nothing wrong. How it fares on a real ST and STE is still to
+be seen.
 
 ### IKBD pipeline (keyboard + joystick input)
 

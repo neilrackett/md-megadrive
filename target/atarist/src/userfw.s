@@ -49,8 +49,8 @@
 ; disabled. The VBL ($70) and the keyboard ACIA ($118) have handlers of
 ; our own: IKBD bytes are forwarded to the RP the moment they arrive, as
 ; a cart-bus read at IKBD_WINDOW_BASE + byte. In overscan Timer A has
-; one too (ovsc_timer_a), and Timer B counts lines for it, its
-; interrupt left off.
+; one too (ovsc_timer_a), and Timer B, its interrupt left off, counts
+; lines for it and then times the rest of the frame for userfw_vbl.
 ;
 ; --- Constants ----------------------------------------------------
 
@@ -67,6 +67,7 @@ VIDEO_COUNT_LOW       equ $FFFF8209
 SYNC_MODE             equ $FFFF820A          ; bit 1 set: 50 Hz
 
 PALETTE_BASE          equ $FFFF8240          ; 16 hardware palette words
+SHIFTER_RES           equ $FFFF8260          ; ST resolution: 0 low, 2 high
 
 ; Scratch word in TOS's _dskbufp ($4C6..$4C9). userfw does no disk I/O,
 ; so the slot is free while userfw owns the machine. .vbl_loop arms it
@@ -95,6 +96,7 @@ UFW_VDO               equ $00077E3F          ; byte: the _VDO cookie's machine, 
 UFW8_RING_END         equ $00077E40          ; longword: the end of the ring, in the streamed mode here
 UFW8_FORMAT           equ $00077E44          ; word: the FRAME_FORMAT of a streamed frame here
 UFW_SYNC_SAVE         equ $00077E46          ; byte: SYNC_MODE as TOS left it (overscan)
+UFW_OVSC_TACNT        equ $00077E47          ; byte: overscan: the count Timer A was started with this frame
 UFW_SNDCAP            equ $00077F06          ; byte: the machine report (SNDCAP_* bits)
 UFW_SPK_STATE         equ $00077F07          ; byte: TT speaker setting last applied ($00 off, $FF on, $01 none yet)
 UFW_SPK_PORTA         equ $00077F08          ; byte: YM port A as TOS left it (TT: bit 6 put back on exit)
@@ -307,6 +309,10 @@ UFW4_FIRST            equ 3*ROW4_BYTES       ; past the hidden row, 224 centred 
 OVSC_TA_COUNT         equ 100                ; Timer A ticks of 20.35 us from the VBL: line ~32
 OVSC_TA_LATE          equ 4                  ; ticks late at most (a line and a quarter)
 OVSC_WAIT             equ 400                ; polls for line 34's end: several lines at any speed
+OVSC_TB_START         equ 255                ; Timer B, the stopwatch from line ~35, counts down from here
+OVSC_TBREF            equ 84                 ; ...and reads this at a VBL on time (26 us ticks, two wraps)
+OVSC_TB_LATE_MAX      equ 12                 ; ticks late at most that it is trusted for
+OVSC_RESEED_TURNS     equ 10                 ; dbra turns of high resolution: ~7-15 us at 8-16 MHz
 
 ; --- Xpad: extended controller input ------------------------------
 ; Xpad (https://github.com/neilrackett/atarist-xpad) is an open standard
@@ -888,6 +894,13 @@ userfw:
 
     ; --- Exit: restore IRQ state and return to TOS --------------------
 .exit:
+    ; The border closed, and the Shifter's plane phase put right.
+    cmpi.b  #MODE_OVERSCAN, UFW_MODE
+    bne.s   .exit_reseeded
+    clr.b   MFP_TACR.w
+    move.b  #2, SYNC_MODE.w
+    bsr     shifter_reseed
+.exit_reseeded:
     ori.w   #$0700, sr
 
     ; 256 colours on a TT: ST Low, as main.s left it. A Falcon's mode is
@@ -994,17 +1007,53 @@ userfw:
 ;
 ; In overscan it first sets the frame up for ovsc_timer_a: 50 Hz, so a
 ; frame the ISR has to leave alone is an ordinary one, and Timer A
-; started from here, before anything else, to fire at line ~32.
+; started from here, before anything else, to fire at line ~32: sooner
+; when this VBL is late, which Timer B, timing the frame since the ISR,
+; tells it (STDL's top border does the same).
 ;
 ; This replaces TOS's VBL handler entirely while userfw runs, so the
 ; mouse, cursor blink, key repeat and _vblqueue all stop.
 userfw_vbl:
     cmpi.b  #MODE_OVERSCAN, UFW_MODE
     bne.s   .vbl_ta_done
+    ; At IPL 7 from the reading to the restart, so no interrupt can
+    ; come between them, uncounted.
+    move.w  #$2700, sr
     move.b  #2, SYNC_MODE.w
+    movem.l d0-d2, -(sp)
+    ; How late is this VBL? Timer B has timed the frame since line ~35
+    ; (ovsc_timer_a) and reads OVSC_TBREF at a VBL on time, a tick less
+    ; for each 26 us late. Out of range (the first frame, a frame the
+    ; ISR never saw) counts as on time.
+    move.b  MFP_TBDR.w, d1
+    moveq   #OVSC_TBREF, d0
+    sub.b   d1, d0
+    bmi.s   .vbl_on_time
+    cmpi.b  #OVSC_TB_LATE_MAX, d0
+    bls.s   .vbl_late
+.vbl_on_time:
+    moveq   #0, d0
+.vbl_late:
+    ; Timer A that much sooner: a 26 us tick is 1.28 of its 20.35 us.
+    move.b  d0, d2
+    move.b  d0, d1
+    lsr.b   #2, d1
+    add.b   d1, d0
+    moveq   #OVSC_TA_COUNT, d1
+    sub.b   d0, d1
+    move.b  d1, UFW_OVSC_TACNT            ; ovsc_timer_a's lateness is from this
     clr.b   MFP_TACR.w
-    move.b  #OVSC_TA_COUNT, MFP_TADR.w
+    clr.b   MFP_TBCR.w
+    move.b  d1, MFP_TADR.w
     move.b  #4, MFP_TACR.w                ; delay mode, /50: 20.35 us a tick
+    ; Timer B as the stopwatch again, as if started at the frame's first
+    ; line however late this is, until ovsc_timer_a takes it.
+    not.b   d2
+    subq.b  #2, d2                        ; 253, less the lateness
+    move.b  d2, MFP_TBDR.w
+    move.b  #5, MFP_TBCR.w                ; delay mode, /64: 26 us a tick
+    movem.l (sp)+, d0-d2
+    move.w  #$2400, sr
 .vbl_ta_done:
     clr.w   UFW_VBL_FLAG.w
     movem.l d0-d3/a0-a2, -(sp)
@@ -1186,12 +1235,15 @@ userfw_dummy_irq:
 ; Too late, and the frame is left alone, an ordinary one: when the
 ; timer has counted on past its fire (it reloads and keeps going), or
 ; when the Shifter has started reading a page, so the picture has
-; begun. Auto-EOI, so no in-service acknowledge.
+; begun. Either way Timer B then runs as a stopwatch, for userfw_vbl.
+; Auto-EOI, so no in-service acknowledge.
 ovsc_timer_a:
     movem.l d0-d1/a0, -(sp)
     move.b  MFP_TADR.w, d0
     clr.b   MFP_TACR.w                    ; once a frame
-    cmpi.b  #OVSC_TA_COUNT-OVSC_TA_LATE, d0
+    move.b  UFW_OVSC_TACNT, d1            ; the count userfw_vbl started it with
+    subq.b  #OVSC_TA_LATE, d1
+    cmp.b   d1, d0
     blo.s   .done
     move.b  VIDEO_COUNT_HIGH.w, d0
     move.b  VIDEO_COUNT_MID.w, d1
@@ -1217,8 +1269,12 @@ ovsc_timer_a:
     cmpi.b  #200, (a0)
     dbne    d1, .wait
     move.b  #2, SYNC_MODE.w               ; 50 Hz
-    clr.b   MFP_TBCR.w
 .done:
+    ; Timer B, its interrupt still off, as a stopwatch from here to the
+    ; next VBL, which reads it to see how late it is.
+    clr.b   MFP_TBCR.w
+    move.b  #OVSC_TB_START, MFP_TBDR.w
+    move.b  #5, MFP_TBCR.w                ; delay mode, /64: 26 us a tick
     movem.l (sp)+, d0-d1/a0
     rte
 
@@ -1364,7 +1420,7 @@ check_mode:
     move.b  #((UFW_SCREEN_A>>8)&$FF), VIDEO_BASE_ADDR_MID.w
     bsr     clear_base_low
     move.l  #UFW_SCREEN_B, UFW_SCREEN_PAGE
-    rts
+    bra     shifter_reseed
 
 ; -------------------------------------------------------------------
 ; clear_base_low -- the screen base's LOW byte to 0, where there is one:
@@ -1374,6 +1430,31 @@ clear_base_low:
     beq.s   .done
     clr.b   VIDEO_BASE_ADDR_LOW.w
 .done:
+    rts
+
+; -------------------------------------------------------------------
+; shifter_reseed -- once the top border is closed: a moment of high
+; resolution in the blanking after a VBL. A sync change that ends in
+; the next line can leave the Shifter's plane phase rotated, every
+; colour wrong, and on real hardware that outlasts the program; one
+; plane and back puts it right, as STDL does on every close. Called at
+; IPL 3 or below. Clobbers D0/D1.
+shifter_reseed:
+    move.w  #-1, UFW_VBL_FLAG.w
+.wait:
+    stop    #$2300
+    tst.w   UFW_VBL_FLAG.w
+    bne.s   .wait
+    move.w  sr, -(sp)
+    ori.w   #$0700, sr
+    move.b  SHIFTER_RES.w, d0
+    andi.b  #3, d0
+    move.b  #2, SHIFTER_RES.w
+    moveq   #OVSC_RESEED_TURNS-1, d1
+.spin:
+    dbra    d1, .spin
+    move.b  d0, SHIFTER_RES.w
+    move.w  (sp)+, sr
     rts
 
 ; -------------------------------------------------------------------
