@@ -18,8 +18,8 @@ __license__ = "GPLv3"
 */
 /*
  * MD/MegaDrive: altered -- CRAM writes call md_cram_changed() instead of
- * the upstream display driver, and save states are gone. Changes are
- * tagged "MD/MegaDrive:".
+ * the upstream display driver, save states are gone, and VRAM and the
+ * sprite cache are word-aligned. Changes are tagged "MD/MegaDrive:".
  */
 
 
@@ -70,11 +70,16 @@ void vdpm_log(const char *subs, const char *fmt, ...) {
 
 //extern uint8_t emulator_framebuffer[1024*64];
 //unsigned char* VRAM = &emulator_framebuffer[0];
-unsigned char VRAM[VRAM_MAX_SIZE];
+/* MD/MegaDrive: aligned. VRAM is read as 16-bit words here (FETCH16) and
+ * as 32-bit ones by the tile fetch in gwenesis_vdp_gfx.c, which declares
+ * it, and SAT_CACHE, aligned(4); the RP2040's Cortex-M0+ faults on an
+ * unaligned access, and a plain byte array can be linked at an odd
+ * address. */
+unsigned char __attribute__((aligned(4))) VRAM[VRAM_MAX_SIZE];
 //unsigned char* VRAM = NULL;
 
 unsigned short CRAM[CRAM_MAX_SIZE]; // CRAM - Palettes
-unsigned char SAT_CACHE[SAT_CACHE_MAX_SIZE]; // Sprite cache
+unsigned char __attribute__((aligned(4))) SAT_CACHE[SAT_CACHE_MAX_SIZE]; // Sprite cache (MD/MegaDrive: aligned)
 unsigned char gwenesis_vdp_regs[REG_SIZE]; // Registers
 unsigned short fifo[FIFO_SIZE]; // Fifo
 //uint8_t CRAM222[CRAM_MAX_SIZE * 4];    // CRAM - Palettes

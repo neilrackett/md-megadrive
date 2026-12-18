@@ -719,6 +719,11 @@ window, names of 64 characters or more, and dot files are skipped.
   Gwenesis's names, so the bus, VDP and Z80 glue are unchanged.
 - `gwenesis_bus.c`, `gwenesis_io.c`, `z80inst.c`: save states and console
   output gone; `<stdbool.h>` where a display header used to bring it in.
+- `M68K_RAM`, `ZRAM`, `VRAM` and `SAT_CACHE` are `aligned(4)`. The core
+  reads them as 16- and 32-bit words, the Cortex-M0+ faults on an
+  unaligned access, and a byte array can be linked at an odd address.
+  EmuMD can't show this, since the host doesn't fault. A byte array the
+  core casts to a wider type needs the same.
 
 ### App identity
 `CURRENT_APP_UUID_KEY` (set from the `APP_UUID_KEY` env var at CMake time, with a placeholder default) is the app's UUID4. It must match the `uuid` field in `desc/app.json` and is used as the key into `GLOBAL_LOOKUP_FLASH` to find this app's config sector. Mismatch → app jumps to Booster.

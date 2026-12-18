@@ -17,7 +17,8 @@ __license__ = "GPLv3"
 
 */
 /*
- * MD/MegaDrive: altered -- no console output, and save states are gone.
+ * MD/MegaDrive: altered -- no console output, save states are gone, and
+ * the 68000's and the Z80's RAM are word-aligned.
  */
 
 #include <stdio.h>
@@ -66,11 +67,14 @@ const unsigned char* ROM_DATA; // 68K Main Program (uncompressed)
 // const unsigned char* ROM_METADATA; // 68K Main Program (uncompressed)
 //unsigned char* M68K_RAM=(void *)(uint32_t)(0); // 68K RAM
 //unsigned char* M68K_RAM = NULL; // 68K RAM
-unsigned char M68K_RAM[MAX_RAM_SIZE]; // 68K RAM
+/* MD/MegaDrive: aligned. The 68000 core reads and writes it as 16-bit
+ * words (FETCH16RAM), and the RP2040's Cortex-M0+ faults on an unaligned
+ * access; a plain byte array can be linked at an odd address. */
+unsigned char __attribute__((aligned(4))) M68K_RAM[MAX_RAM_SIZE]; // 68K RAM
 
 // Setup Z80 Memory
 //unsigned char* ZRAM = NULL; // Z80 RAM
-unsigned char ZRAM[MAX_Z80_RAM_SIZE]; // Z80 RAM
+unsigned char __attribute__((aligned(4))) ZRAM[MAX_Z80_RAM_SIZE]; // Z80 RAM (MD/MegaDrive: aligned)
 unsigned char TMSS[0x4];
 extern unsigned short gwenesis_vdp_status;
 
