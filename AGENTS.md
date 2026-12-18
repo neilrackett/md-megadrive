@@ -62,10 +62,12 @@ while also handling SD card I/O, keyboard/joystick input and sound.
   50.) In 256 colours the TT or Falcon copies each line as it is drawn, so
   copy and draw overlap; what that gives on real hardware is not yet known.
 - **Sound**: the SN76489 PSG, rescaled into YM2149 registers that the m68k
-  writes every VBL. The YM2612 keeps its registers and timers (games poll
-  them) but makes no sound.
+  writes every VBL. The YM2612 is synthesised on the RP's Core 1 and played
+  by DMA sound, where the machine has it (an STE, a Mega STE, a TT, a
+  Falcon); a plain ST has the PSG alone.
 - **Input**: Atari ST keyboard, the port-1 joystick and the mouse buttons,
-  decoded on the RP, as a three-button pad.
+  decoded on the RP, as a three-button pad; or an Xpad gamepad, when it is
+  started from the desktop after an Xpad provider (COMpad) has loaded.
 - **Storage**: cartridge images (`.bin` / `.md` / `.gen` / `.smd`, up to
   640 KB) live in the `megadrive` folder on the microSD card, and the one
   picked is programmed into flash and run in place.
@@ -345,7 +347,8 @@ the two IRQs the app actually needs:
    stopped and every MFP source is disabled+masked at IERA/IERB; HBL is masked by
    SR=$2300 (IPL=3 blocks IPL≤3). Overscan is the exception: Timer A gets
    `ovsc_timer_a`, enabled at IERA/IMRA bit 5, and Timer B counts lines for
-   it with its interrupt left off.
+   it with its interrupt left off. So is an Xpad provider (see "Xpad"):
+   TOS's Timer C and serial interrupts stay on for it.
 2. **The ACIA vector (`$118`) gets a real handler**, `userfw_acia_irq`,
    enabled at IERB/IMRB bit 6. It reads each IKBD byte the instant it
    arrives and forwards it to the RP with a cart-bus read at
@@ -385,7 +388,7 @@ the two IRQs the app actually needs:
    request until the m68k has reported two more VBLs (at most 200 ms) —
    otherwise the next pass would clear it before the m68k looked.
 
-### Sound pipeline (the PSG on the YM2149)
+### Sound pipeline (the PSG on the YM2149, the FM on DMA sound)
 
 The Mega Drive's SN76489 and the ST's YM2149 are both three square-wave
 voices plus noise, so the PSG is played by translating its registers, not by
@@ -410,9 +413,80 @@ ST RAM.
 - **Mixer**: register 7 always has both port-direction bits set (`| $C0`),
   as TOS leaves them. The menu's **SOUND** setting, a paused game and the
   menu itself publish silence.
-- The FM chip (`ym2612.c`, a replacement for upstream's) keeps the
-  registers, the busy flag and timers A and B — games poll them to time
-  their music drivers — but synthesises nothing.
+- The FM chip's registers, busy flag and timers A and B (`ym2612.c`, a
+  replacement for upstream's) are what the bus talks to: games poll the
+  timers to time their music drivers. Its sound is the next section's.
+
+**FM (the YM2612).** Built in with `MD_FM` (`md_fm.h`, default 1) and
+`FM_ENABLE` (`userfw.s`, default 1); either at 0 takes its half out, to
+isolate it on hardware.
+
+1. **The writes.** Every data write the bus gives `ym2612.c` also goes to
+   `md_fm_write()` with its time in the frame (master clocks, from the
+   68000's or the Z80's cycle count), and the frame's end to
+   `md_fm_frame_end()`: one word each on a 512-entry lock-free queue to
+   Core 1 (a full queue drops the write). The Z80's writes for a line come
+   after the 68000's, so time can step back a little; such a write is
+   applied at once.
+2. **The synthesis**, on Core 1 (`md_fm.c`'s `core1_main`, launched by
+   `md_fm_init()`): upstream's Genesis Plus GX core (`ym2612_fm.c`, altered:
+   see its header), rendering at 25,033 Hz itself (MAME's freqbase, in
+   fixed point), up to each write's time (time × the frame's samples /
+   the frame's length), then the write. The DAC (`$2A`/`$2B`) replaces
+   channel 6, so Sonic's drums and SEGA voice land where they were
+   written. Its tables cost ~3.5 KB of RAM where upstream's were ~62 KB:
+   the power table is its first row's shifts, the LFO pitch table is
+   summed when used, the F-number table is a multiply, and the log-sine
+   and power rows come from `tools/gen_ym2612_tables.py`
+   (`ym2612_fm_tables.h`, committed; rerun it only if they change). The
+   render loop (`ym2612_fm_update`, ~5.6 KB) runs from RAM, its channels
+   in loops so each forced-inline helper is inlined once (unrolled, as
+   upstream had it, it was 17 KB). The file is built at the global `-Os`.
+3. **The FIFO.** Each sample, the six channels' sum >> `MD_FM_SHIFT` (7)
+   clipped to signed 8 bits, goes into a 2 KB FIFO at
+   `CART_AUDIO_FIFO_OFFSET` (`$FA7B00`, under the framebuffer), byte k at
+   RP byte k ^ 1; the index of the next is at `CART_AUDIO_PROD_OFFSET`
+   (`$FA401C`). The m68k reports the index of its next, / 8, at
+   `CART_AUDIO_ACK_WINDOW` (`$FB8E00` + it), every VBL (`md_fm_consumed()`).
+   A sample with no room is dropped, which is what happens on a machine
+   with no DMA sound.
+4. **The rate.** A frame is given its console's worth of samples (~502
+   PAL, ~417 NTSC), steered to keep the FIFO at `MD_FM_FILL_TARGET` (1024,
+   two VBLs): the fill averaged over ~16 frames (the m68k's index reaches
+   Core 1 up to a frame late, so one reading can be ~500 out, and steering
+   by it wobbled the tempo by ±14%), gain 1/8, between 7/8 and twice the
+   console's worth. Stretching a frame slows the tempo, never the pitch,
+   so a slow emulation keeps its music in step with the game. After a
+   pause (the menu) the FIFO is empty, and is primed with silence rather
+   than filled by slowing the music. In Hatari it holds at 499–502 a
+   frame, the FIFO never empty.
+5. **The m68k** (`userfw.s`): boot reads `_SND` (bit 1, 8-bit DMA) in its
+   jar walk and reports it as bit 0 of the machine report; it then clears
+   `SND_RING` (4 KB at `$6E000`, under main.s's desktop stack), sets the
+   DMA's start and end to it once, 8-bit mono at 25 kHz, and starts it
+   looping, its FIFO index taken from the RP's so nothing stale plays.
+   Every VBL `snd_refill` (from `userfw_vbl`, so in every loop) reads where
+   the DMA is (the counter's middle and low bytes, until the middle holds
+   still), tops the ring up to `SND_LEAD` (768) bytes ahead of it from the
+   FIFO, in runs that end where either wraps, two longs at a time
+   (~0.4 ms on a 68000), with silence for what the FIFO is short of, and
+   reports its index. If the DMA has overtaken it, it starts again from
+   where the DMA is. No interrupt and no timer, so overscan keeps Timer A,
+   and the DMA registers are never rewritten while it plays (the race
+   MD/DOOM met re-pointing them). The exit stops the DMA.
+6. **The menu.** **FM SOUND** (ON by default) is listed where the m68k
+   reports DMA sound; off, or SOUND off, Core 1 keeps the chip running and
+   writes silence (`md_fm_set_mute()`), so the music picks up where it is.
+   `load_game()` stops Core 1 (`multicore_reset_core1()`) while it programs
+   flash, as it runs partly from flash, and starts it again after; the
+   chip is reset (`md_fm_reset()`, the console's clocks) at a cartridge's
+   start and at RESET GAME.
+
+What it costs: ~15 KB of flash (a debug build has under 1 KB left), ~14.5
+KB of RAM (the heap window is ~18.8 KB now), and Core 1's time, which is
+not yet measured on hardware (about a tenth of it, by count). The PSG
+stays on the YM2149, mixed with the DMA by the machine; their balance is
+untested on hardware.
 
 **TT speaker.** On a TT only, the menu has a **TT SPEAKER** setting (OFF, the
 default, or ON) for the TT's internal speaker, as MD/Lynx and MD/Speccy have.
@@ -424,8 +498,8 @@ TT by MD/Lynx. Hatari doesn't emulate the speaker, so only hardware can tell.
 - `userfw.s` finds a TT from `_MCH` (high word 2) in its boot jar walk and
   reports it as bit 1 of the machine report, sent every VBL by the VBL
   handler at `SNDCAP_WINDOW_BASE + caps` (`$FB8600..FF`) — which is also
-  the RP's VBL tick (`fb_vbl_count()`). The other bits: 2, a Falcon (`_VDO`
-  3); 3–5, the screen now (`fb_display_mode()`: `FB_MODE_16`, `_TT`,
+  the RP's VBL tick (`fb_vbl_count()`). The other bits: 0, DMA sound (the
+  FM is played); 2, a Falcon (`_VDO` 3); 3–5, the screen now (`fb_display_mode()`: `FB_MODE_16`, `_TT`,
   `_FALCON_VGA`, `_FALCON_RGB`, `_OVERSCAN`); 6, 256 colours possible; 7,
   overscan possible.
 - `ui_shown()` decides which items are listed: TT SPEAKER on a TT,
@@ -440,10 +514,10 @@ TT by MD/Lynx. Hatari doesn't emulate the speaker, so only hardware can tell.
   back.
 
 ### Atari ST side (`target/atarist/`)
-- `src/main.s` — m68k cartridge header + boot dispatcher. Lives at `$FA0000` (ROM4 cartridge region). `pre_auto` (CA_INIT bit 27) runs in supervisor mode, copies `start_rom_code` below ST screen memory, jumps there, checks resolution (high res, and TT high, whose mono monitor cannot show low res, fall to GEM with a warning; anything else is switched to low res with `Setscreen`, including a TT's or a Falcon's own modes, which they can start in from NVRAM. `get_rez_checked` asks a Falcon `VsetMode`, since TOS 4's `Getrez` reports a native 640x480 mode as 2), then **`jmp USERFW` directly**. The old `check_commands` / `rom_function` indirection is still defined (for apps that want CMD_START-style handoff from the RP) but unused.
-- **No Atari RAM**: the cartridge code deliberately uses none of the ST's RAM (no `.bss`, no heap). Its few variables live in the unused 768-byte tail of screen page A (`$77D00..$77FFF`: the shifter shows 32,000 bytes of each 32 KB page and the copy writes no more; in 256 colours and overscan page A is elsewhere) and in TOS's `_dskbufp` word (`UFW_VBL_FLAG`, as userfw does no disk I/O); the vector/MFP save area is the top 32 bytes of the copied boot code below the screen. Adding naive BSS to `userfw.s` will silently corrupt system variables. The cart code itself is **read-only** from the m68k — writes bus-error. Key live registers across the VBL loop: A5 = FB destination (predec target for `FBDRV_INLINE`), A6 = FB source, A7 = SP (kept out of MOVEM so IRQs stay safe). D0-D7 / A1-A4 are scratch and are clobbered by the MOVEM macro. The VBL handler (`userfw_vbl`) does the per-VBL work — the YM registers, the machine report, the Xpad, and the palette of a page just flipped to — so it runs whichever loop is going.
+- `src/main.s` — m68k cartridge header + boot dispatcher. Lives at `$FA0000` (ROM4 cartridge region), ending at most at `$FA0800` (~100 bytes left). Two ways in. **At boot**, `pre_auto` (CA_INIT bit 27) runs in supervisor mode, says it can be skipped with Shift (held, either one, it boots GEM instead, as the template's boot does), copies `start_rom_code` below ST screen memory, jumps there, checks resolution ( copies `start_rom_code` below ST screen memory, jumps there, checks resolution (high res, and TT high, whose mono monitor cannot show low res, fall to GEM with a warning; anything else is switched to low res with `Setscreen`, including a TT's or a Falcon's own modes, which they can start in from NVRAM. `get_rez_checked` asks a Falcon `VsetMode`, since TOS 4's `Getrez` reports a native 640x480 mode as 2), then **`jmp USERFW` directly**, D7 = 0. **From the desktop**, the cartridge's program `MEGADRIV.TOS` (CA_RUN `cart_run`, on drive c when it is installed there) starts it after the AUTO folder, which is what lets an Xpad provider be found. TOS starts it as a process ((sp) a return address of 0, 4(sp) the basepage); `cart_run` goes to supervisor mode and checks that `DESK_LOW`..`DESK_TOP` (`$6E000`..`$80000`: the FM's ring, its stack, the 16-colour pages and userfw's state) is the program's own (512 KB at least; the basepage's TPA starting at the program, below `DESK_LOW`, and reaching `DESK_TOP` + 256 or TOS's screen), and refuses a mono screen, each with a message and a key to end; it then runs on its own stack at `DESK_STACK` (`$70000`; GEMDOS's is the top of the TPA), saves the resolution (a Falcon's `VsetMode` too) and the palettes (ST, and TT or Falcon), switches to low res, and calls USERFW with D7 = the TPA's end less 256, which userfw keeps (`UFW_FREE_TOP`) as the limit for 256 colours' and overscan's pages. When userfw returns (EXIT TO GEM), it puts the resolution and the palettes back, turns the mouse on again (`Ikbdws` `$08`, as userfw left joystick reporting on), and ends with `Pterm0`. The old `check_commands` / `rom_function` indirection is still defined (for apps that want CMD_START-style handoff from the RP) but unused.
+- **No Atari RAM**: the cartridge code deliberately uses none of the ST's RAM (no `.bss`, no heap). Its few variables live in the unused 768-byte tail of screen page A (`$77D00..$77FFF`: the shifter shows 32,000 bytes of each 32 KB page and the copy writes no more; in 256 colours and overscan page A is elsewhere); the vector/MFP save area (`UFW_SAVE`) is among them. Don't borrow a TOS variable for scratch: the VBL flag once lived in `_dskbufp`'s high word, and an exit from the 256-colour loop left TOS's disk buffer pointing at `$FFFFxxxx`. The FM's DMA ring is the 4 KB at `$6E000`. Adding naive BSS to `userfw.s` will silently corrupt system variables. The cart code itself is **read-only** from the m68k — writes bus-error. Key live registers across the VBL loop: A5 = FB destination (predec target for `FBDRV_INLINE`), A6 = FB source, A7 = SP (kept out of MOVEM so IRQs stay safe). D0-D7 / A1-A4 are scratch and are clobbered by the MOVEM macro. The VBL handler (`userfw_vbl`) does the per-VBL work — the YM registers, the machine report, the Xpad, and the palette of a page just flipped to — so it runs whichever loop is going.
 - **A 68020 or later** (a TT): boot turns the data cache off (`CACR` `$0809` on a 68020/30: instruction cache on, both cleared; both off on a 68040/60, written back first), so a cached read can never hide a new frame counter from the loop; the exit puts `CACR` back. TOS 3.06 already maps the cartridge cache-inhibited, but nothing promises that of every TOS.
-- `src/userfw.s` — **the primary extension point for app-specific m68k code.** `src/userfw.ld` places `main.s` at offset `0x0000` (≤ 2 KB) and `userfw.s` at offset `0x0800` (code + the inline `FBDRV_INLINE` expansion). Total cart code ≤ 16 KB (`CARTRIDGE_CODE_SIZE`); the current build is ~10.1 KB. `main.s` exposes the userfw entry as `USERFW equ (ROM4_ADDR + $800)`. MD/MegaDrive's `userfw.s` runs the YM writes + machine report + frame copy/flip/acknowledge + interrupt-driven IKBD VBL loop (or, in 256 colours and overscan, the row-streaming `.loop8`) and exits on the RP's `CMD_BOOT_GEM`.
+- `src/userfw.s` — **the primary extension point for app-specific m68k code.** `src/userfw.ld` places `main.s` at offset `0x0000` (≤ 2 KB) and `userfw.s` at offset `0x0800` (code + the inline `FBDRV_INLINE` expansion). Total cart code ≤ 16 KB (`CARTRIDGE_CODE_SIZE`); the current build is ~11.0 KB. `main.s` exposes the userfw entry as `USERFW equ (ROM4_ADDR + $800)`. MD/MegaDrive's `userfw.s` runs the YM writes + machine report + frame copy/flip/acknowledge + interrupt-driven IKBD VBL loop (or, in 256 colours and overscan, the row-streaming `.loop8`) and exits on the RP's `CMD_BOOT_GEM`.
 - Adding more m68k modules: add a new `.text_<name>` section in `userfw.ld`, mirror the offset with an `equ (ROM4_ADDR + $????)` in `main.s`, and add the `.o` target to `target/atarist/Makefile`.
 - Built via `stcmd make release` (m68k assembler in Docker). A 64 KB padded copy of the BOOT.BIN is then converted to `target_firmware.h` for inclusion in the RP build.
 
@@ -456,11 +530,12 @@ The Atari ST sees a 64 KB window at `$FA0000`–`$FAFFFF` (mirrored RP-side at `
 | `$FA4000` | `CMD_MAGIC_SENTINEL_ADDR` | 4 B | RP→m68k command word (`CMD_NOP`, `CMD_RESET`, `CMD_BOOT_GEM`, `CMD_START`). |
 | `$FA4004` | (reserved) | 8 B | Former RANDOM_TOKEN / RANDOM_TOKEN_SEED slots from the TPROTOCOL handshake; unused since that handshake was removed. |
 | `$FA400C` | `FB_FRAME_COUNTER_ADDR` | 4 B | Bumped by the RP last when it publishes a frame; the m68k copies only when it changes. |
-| `$FA4010` | `SHARED_VARIABLES` | 240 B | 60 × 4 B indexed slots. **Not free: slot 0 is the TT speaker word (`CART_SPEAKER_OFFSET` / `SPEAKER_ADDR`), slot 1 the OVERSCAN word (`CART_OVERSCAN_OFFSET` / `OVERSCAN_ADDR`, `$FA4016`: 0 = off, 1 = on; `$FA4014`, before it, is unused), slot 2 the frame format and rows ready (`CART_FRAME_FORMAT_OFFSET` / `FRAME_FORMAT_ADDR` `$FA4018`, `CART_ROWS_READY_OFFSET` / `ROWS_READY_ADDR` `$FA401A`), and slots 12–19 the palette below.** The other 49 slots are free for apps. |
+| `$FA4010` | `SHARED_VARIABLES` | 240 B | 60 × 4 B indexed slots. **Not free: slot 0 is the TT speaker word (`CART_SPEAKER_OFFSET` / `SPEAKER_ADDR`), slot 1 the OVERSCAN word (`CART_OVERSCAN_OFFSET` / `OVERSCAN_ADDR`, `$FA4016`: 0 = off, 1 = on; `$FA4014`, before it, is unused), slot 2 the frame format and rows ready (`CART_FRAME_FORMAT_OFFSET` / `FRAME_FORMAT_ADDR` `$FA4018`, `CART_ROWS_READY_OFFSET` / `ROWS_READY_ADDR` `$FA401A`), slot 3 the FM FIFO's write index (`CART_AUDIO_PROD_OFFSET` / `AUDIO_PROD_ADDR`, `$FA401C`, a word), and slots 12–19 the palette below.** The other 48 slots are free for apps. |
 | `$FA4040` | `PALETTE` (`CART_PALETTE_OFFSET` / `PALETTE_ADDR`) | 32 B | The published frame's 16 ST colour words, inside `SHARED_VARIABLES` slots 12–19. The m68k latches them with the frame and applies them at the VBL that shows it. |
 | `$FA4100` | `YM_REGS_ADDR` (`CART_YM_REGS_OFFSET`) | 1024 B | YM2149 registers 0..10, written to the YM by the m68k every VBL; 12 bytes used, the rest of the template's audio buffer is spare but for the palette below. |
 | `$FA4300` | `PAL8_ADDR` (`CART_PAL8_OFFSET`) | 256 B | A 256-colour frame's 64 colours: TT words or Falcon longs. |
-| `$FA4500` | `APP_FREE_ADDR` | ~15.5 KB | Contiguous arena, ends at FRAMEBUFFER. The ST never reads it, so the RP overlays it with the `CART_APP_FREE` linker region and parks buffers there (`__cart_app_free`) — see "Memory layout". |
+| `$FA4500` | `APP_FREE_ADDR` | ~13.5 KB | Contiguous arena, ends at the FM FIFO. The ST never reads it, so the RP overlays it with the `CART_APP_FREE` linker region and parks buffers there (`__cart_app_free`) — see "Memory layout". |
+| `$FA7B00` | `AUDIO_FIFO_ADDR` (`CART_AUDIO_FIFO_OFFSET`) | 2048 B | The FM's samples, signed 8-bit at 25,033 Hz, for the m68k to copy into its DMA ring (see "FM"). |
 | `$FA8300` | `FRAMEBUFFER_ADDR` | 32000 B | 320×200×4bpp framebuffer, in the m68k's chunk order; in 256 colours, a ring of 133 six-plane rows. Top of the region so an overrun walks off the end of the 64 KB window instead of corrupting the metadata block. |
 
 The ROM3 windows the m68k reports through (`$FB0000+`, read, never written):
@@ -469,9 +544,10 @@ The ROM3 windows the m68k reports through (`$FB0000+`, read, never written):
 | --- | --- |
 | `$FB8200` + byte | Each IKBD byte as it arrives. |
 | `$FB8400` + counter low byte | Frame acknowledgement: the frame is copied and the framebuffer is the RP's again. |
-| `$FB8600` + caps | The machine report, every VBL (bit 1: a TT; 2: a Falcon; 3–5: the screen mode; 6: 256 colours possible; 7: overscan possible); also the RP's VBL tick. |
-| `$FB8800` / `$FB8A00` + byte | Xpad pad 0's buttons, high byte then low (only when built with `XPAD_ENABLE=1`). |
+| `$FB8600` + caps | The machine report, every VBL (bit 0: DMA sound; 1: a TT; 2: a Falcon; 3–5: the screen mode; 6: 256 colours possible; 7: overscan possible); also the RP's VBL tick. |
+| `$FB8800` / `$FB8A00` + byte | Xpad pad 0's buttons, high byte then low (only with a provider, and `XPAD_ENABLE`). |
 | `$FB8C00` + rows low byte | 256 colours and overscan: the rows of the frame copied so far, whose ring slots are the RP's again. |
+| `$FB8E00` + index / 8 | With DMA sound, every VBL: the m68k's next sample in the FM FIFO. |
 
 ### RP2040 side (`rp/src/`)
 - `main.c` — only sets clock/voltage, calls `gconfig_init` (global config) then `aconfig_init` (per-app config), and hands off to `emul_start()`. If config init fails it jumps to the **Booster** app via `reset_jump_to_booster()` to bootstrap. **Don't add features to `main.c`** — put them in `emul.c` or a new module.
@@ -481,6 +557,7 @@ The ROM3 windows the m68k reports through (`$FB0000+`, read, never written):
 - `md_c2p_asm.S` — `md_c2p(dst, src, src_end)`, the Thumb chunky-to-planar worker (from MD/Lynx's `fb_c2p_half`), in `.time_critical` RAM.
 - `md_draw.c` / `md_draw.h` — `md_draw_put_row()`, a converted 16-colour line into the cart framebuffer's chunk-reversed layout, and the overlay drawing onto one row of pens at a time (`md_draw_target()`): fill, text (8×8 `font8x8.h`, instantiated here only) and upward text for the menu.
 - `md_sound.c` / `md_sound.h` — the PSG → YM2149 register translation.
+- `md_fm.c` / `md_fm.h` — the YM2612's FM sound on Core 1: the write queue, the synthesis driven from it, the FIFO the m68k plays from and its rate (see "FM" under the sound pipeline).
 - `fb.c` / `fb.h` — the frame hand-off: `fb_frame_acquire()`, `fb_frame_publish()`, the 256-colour row stream (`fb_stream_*()`), the acknowledgement and VBL counters, and `fb_pump_rom3()`, which drains the ROM3 ring through `fb_rom3_dispatch` to the IKBD demux, the Xpad receiver, the acknowledgements and the machine report.
 - `gwenesis/` — **the vendored Gwenesis core** (GPLv3), from [xrip/pico-megadrive](https://github.com/xrip/pico-megadrive). The front-end drives it through `load_cartridge()`, `power_on()`, `reset_emulation()`, `m68k_run()`, `z80_run()`, `gwenesis_vdp_render_line()` and `gwenesis_io_get_buttons()`, and owns the variables upstream's `main.c` defined (`system_clock`, `scan_line`, `frame_counter`, `audio_enabled`, `sn76489_enabled`). The VDP calls back into `md_cram_changed()` on every CRAM write.
 - `romemul.c` / `romemul.pio` — PIO programs and the runtime that emulates the cartridge ROM/RAM bus to the Atari (driven by `READ_*` / `WRITE_*` GPIOs defined in `include/constants.h`).
@@ -496,7 +573,7 @@ The RP2040's 2 MB flash is sliced into named regions, and code is responsible fo
 
 | Region | Origin | Length | Purpose |
 | --- | --- | --- | --- |
-| `FLASH` | `0x10000000` | 512 K | App code (~462 K used in a release build, ~494 K in a debug one) |
+| `FLASH` | `0x10000000` | 512 K | App code (~478 K used in a release build, ~511 K in a debug one) |
 | `ROM_TEMP` | `0x10080000` | 640 K | The loaded Mega Drive cartridge, byte-swapped |
 | `BOOSTER_APP_FLASH` | `0x10120000` | 768 K | Reserved for the Booster app (do not write from this app) |
 | `CONFIG_FLASH` | `0x101E0000` | 120 K | 30 sectors of per-app config |
@@ -504,25 +581,28 @@ The RP2040's 2 MB flash is sliced into named regions, and code is responsible fo
 | `GLOBAL_CONFIG_FLASH` | `0x101FF000` | 4 K | Global config |
 | `RAM` | `0x20000000` | 192 K | Normal RAM |
 | `ROM_IN_RAM` | `0x20030000` | 64 K | The shared cartridge region the m68k reads |
-| `CART_APP_FREE` | `0x20034800` | 15,104 B | Overlay on the unused hole inside `ROM_IN_RAM` |
+| `CART_APP_FREE` | `0x20034800` | 13,056 B | Overlay on the unused hole inside `ROM_IN_RAM` |
 
 **Flash is the binding constraint.** `FLASH` + `ROM_TEMP` must stay below
 `BOOSTER_APP_FLASH` at `0x10120000` (1,152 KB in all), and every KB of code
 is a KB less of cartridge. `ROM_TEMP_SIZE_BYTES` in `constants.h` mirrors the
 window's length, and `emu/shim/constants.h` the window itself — keep all
-three in step. A release build leaves ~50 KB of `FLASH` free, a debug
-build (with its `DPRINTF` strings) ~18 KB. The trade worth knowing about: a
+three in step. A release build leaves ~34 KB of `FLASH` free, a debug
+build (with its `DPRINTF` strings) under 1 KB: the FM took ~15 KB, so a
+debug build has room for little more. The trade worth knowing about: a
 512 KB window would make room for the 68000 core at `-O2` (+65 KB), at the
 cost of every cartridge between 512 and 640 KB.
 
 **RAM.** The emulated console's memory is all static: the 68000's 64 KB
 (`M68K_RAM`), the VDP's 64 KB (`VRAM`), the Z80's 8 KB (`ZRAM`), ~5.5 KB of
 68000 state. The heap window (`__bss_end__` .. `__StackLimit` in
-`rp/build-*/rp.elf.map`) is ~33 KB and is FatFs's and newlib's. There is no
+`rp/build-*/rp.elf.map`) is ~18.8 KB (~33 KB before the FM) and is FatFs's,
+newlib's and the settings code's (two 4 KB buffers at boot). There is no
 RP-side framebuffer: lines go straight into the shared region.
 
-- **`CART_APP_FREE`** overlays the 15,104-byte hole between
-  `CART_APP_FREE_OFFSET` (`$4500`) and `CART_FRAMEBUFFER_OFFSET` (`$8300`)
+- **`CART_APP_FREE`** overlays 13,056 bytes of the hole between
+  `CART_APP_FREE_OFFSET` (`$4500`) and `CART_AUDIO_FIFO_OFFSET` (`$7B00`,
+  the FM's FIFO under the framebuffer), from `$4800`,
   inside the shared region — ordinary SRAM that neither the ST nor the
   framebuffer path reads. Buffers tagged `__cart_app_free("name")`
   (`cart_shared.h`) live there: the commemul ring (1 KB), the cartridge list
@@ -534,7 +614,7 @@ RP-side framebuffer: lines go straight into the shared region.
 - While a cartridge loads, the 68000's RAM is the staging buffer for the
   SD → flash copy (it is cleared by `load_cartridge()` afterwards).
 
-The build assumes Core 0 owns flash writes (`PICO_FLASH_ASSUME_CORE0_SAFE=1`). **Core 1 is not used**: nothing launches it, so programming flash needs only interrupts off. (Putting it to work — the VDP or the Z80 on Core 1 — is the obvious next step for speed, and would bring back MD/Lynx's park job for flash writes.)
+The build assumes Core 0 owns flash writes (`PICO_FLASH_ASSUME_CORE0_SAFE=1`). **Core 1 runs the FM synthesis** (`md_fm.c`, with `MD_FM`), partly from flash, so `load_game()` stops it (`md_fm_stop()`, `multicore_reset_core1()`) while a cartridge is programmed and starts it again after; with that, programming flash needs only interrupts off. The settings code writes flash only at boot, before Core 1 starts. Its stack is the SDK's, in `SCRATCH_X`.
 
 Core 0 runs at **400 MHz at `VREG_VOLTAGE_1_30`** (`RP2040_CLOCK_FREQ_KHZ` in `constants.h`); the cart-bus PIO programs keep their proven 225 MHz cycle timing via the `SAMPLE_DIV_FREQ` clock divider, and the QSPI flash divider is raised to /4 (`PICO_FLASH_SPI_CLKDIV=4`, set on the SDK's `bs2_default` boot-stage-2 target) so flash SCK stays at 100 MHz. If a board fails to boot at 400 MHz (silicon lottery), step down: 360000 @ `VREG_VOLTAGE_1_25`, then 300000 @ `VREG_VOLTAGE_1_15`, then 225000 @ `VREG_VOLTAGE_1_10` (a /2 flash divider is only safe at 225).
 
@@ -632,9 +712,10 @@ settings on top and cartridges below: `sel_to_row()` is a plain
 `+ ui_item_count()` offset, so the settings land in reverse declaration order
 with EXIT TO GEM heading the list and the first item shown immediately
 above the first cartridge, and it opens on that first cartridge. Items:
-`UI_ITEM_TT_SPEAKER`, `OVERSCAN`, `SOUND`, `DITHER`, `TIMINGS`
-(`UI_ITEM_PERF`), `RESET GAME`, `ABOUT`, `HELP`, `EXIT TO GEM`, the first
-two and DITHER listed only where they apply (`ui_shown()`). ABOUT and HELP
+`UI_ITEM_TT_SPEAKER`, `OVERSCAN`, `FM SOUND` (`UI_ITEM_FM`), `SOUND`,
+`DITHER`, `TIMINGS` (`UI_ITEM_PERF`), `RESET GAME`, `ABOUT`, `HELP`, `EXIT
+TO GEM`, the first three and DITHER listed only where they apply
+(`ui_shown()`). ABOUT and HELP
 open a page in the same box (`s_page`), which any key or button closes;
 HELP's is a table (`Help[]`) of each pad button, and the menu, against
 its ST controls. Loading a cartridge or closing the menu
@@ -665,11 +746,31 @@ one pad, and `drive_menu_from_pad()` uses the same for menu navigation.
 **Xpad.** [Xpad](https://github.com/neilrackett/atarist-xpad) is an open
 standard for describing a modern gamepad to ST software: a provider publishes
 a shared block and installs the `XPAD` cookie, and consumers poll it.
-MD/MegaDrive implements the consumer half, **but `XPAD_ENABLE` in `userfw.s`
-defaults to 0**, so the m68k half is not assembled in and the RP simply never
-hears a report: build with `XPAD_ENABLE=1` to try it. It stays off until the
-emulator itself is proven on hardware, as it dereferences a pointer handed
-over by a third party on the boot path.
+MD/MegaDrive implements the consumer half, built in with `XPAD_ENABLE` in
+`userfw.s` (default 1; 0 takes the m68k half out, and the RP simply never
+hears a report).
+
+**A provider is an AUTO-folder program, so the pad only works when
+MD/MegaDrive is started from the desktop** (`MEGADRIV.TOS` on the
+cartridge's drive c, below): started from the cartridge at boot, before the
+AUTO folder, it finds none. A provider must also keep running under it.
+COMpad, the one in use (a serial adapter on Modem 1, the ST MFP's USART on
+a Mega STE and a TT), reads its adapter through TOS's serial receive
+interrupt, which fills the AUX buffer, and from TOS's 200 Hz Timer C, whose
+handler calls `etv_timer` (`$400`), where the provider hooks in. So, with a
+provider found, boot gives Timer C back to TOS through `userfw_timer_c`
+and leaves on the MFP serial sources TOS had (`MFP_SERIAL_A` / `_B`: the
+USART's four, RS-232 RI, CTS and DCD, and Timer C). `etv_timer` is not
+called by hand: a handler there may end with TOS's own, which returns into
+TOS's Timer C handler and `rte`s off its frame (MD/DOOM got 3 bombs that
+way). `userfw_timer_c` drops to IPL 5 and jumps to TOS's handler: at the
+MFP's 6, a couple of lines of it would hold off overscan's Timer A, which
+has to land on its line; at 5 the MFP's other sources are taken inside it,
+as STDL's top border does. Without a provider nothing of this runs. Checked
+in Hatari with COMpad's own harness on the serial port (its `--test` and
+`--cycle` patterns): reports arrive and keep changing, a game runs, in 16
+colours, overscan (Timer A and Timer C together) and on a TT, and EXIT TO
+GEM gets back to the desktop.
 
 The block lives in ST RAM, so the consumer is split across both targets.
 `userfw.s` walks the cookie jar at boot, validates the block the way
@@ -705,9 +806,7 @@ sentinel inside the block) hold the same value today but are deliberately
 separate constants and are not promised to stay equal. Match each with its
 own name; `userfw.s` does. Only bits 0..15 of the mask are carried over the
 cart bus. `xpadin_get()` reports absence after 250 ms without a report. Pad 0
-is the only slot read. MD/MegaDrive boots at CA_INIT bit 27, *before* the
-AUTO folder, so a provider installed as a TSR is not resident when the cookie
-walk runs.
+is the only slot read.
 
 **SD card layout.** Cartridges live in the folder named by the per-app config
 key `ACONFIG_PARAM_FOLDER`, default `/megadrive` — editable from Booster
@@ -727,6 +826,12 @@ window, names of 64 characters or more, and dot files are skipped.
   this project's own: the FM chip's registers and timers, and the PSG as
   register state only, which `md_sound.c` reads. The entry points keep
   Gwenesis's names, so the bus, VDP and Z80 glue are unchanged.
+- `ym2612_fm.c` / `ym2612_fm.h`: upstream's `ym2612.c` (Genesis Plus GX's
+  synthesis), altered to be driven from Core 1 by `md_fm.c` alongside the
+  register model: its own entry points, any output rate in fixed point,
+  ~3.5 KB of tables (`ym2612_fm_tables.h` from
+  `tools/gen_ym2612_tables.py`), the render loop in RAM with its channels
+  looped, and no table generation, save states or CPU sync.
 - `gwenesis_bus.c`, `gwenesis_io.c`, `z80inst.c`: save states and console
   output gone; `<stdbool.h>` where a display header used to bring it in.
 - `M68K_RAM`, `ZRAM`, `VRAM` and `SAT_CACHE` are `aligned(4)`. The core

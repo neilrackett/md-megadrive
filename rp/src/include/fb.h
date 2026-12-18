@@ -92,6 +92,7 @@ void fb_pump_rom3(void);
 /* What the m68k reported about the machine. Zero until its first
  * report. */
 uint8_t fb_machine_caps(void);
+#define FB_CAPS_DMA 0x01u      /* DMA sound: the FM can be played */
 #define FB_CAPS_TT 0x02u       /* a TT */
 #define FB_CAPS_FALCON 0x04u   /* a Falcon */
 #define FB_CAPS_256 0x40u      /* 256 colours are possible here */

@@ -69,11 +69,6 @@ SYNC_MODE             equ $FFFF820A          ; bit 1 set: 50 Hz
 PALETTE_BASE          equ $FFFF8240          ; 16 hardware palette words
 SHIFTER_RES           equ $FFFF8260          ; ST resolution: 0 low, 2 high
 
-; Scratch word in TOS's _dskbufp ($4C6..$4C9). userfw does no disk I/O,
-; so the slot is free while userfw owns the machine. .vbl_loop arms it
-; to -1 then `stop`s; userfw_vbl clears it, so a wake by any other IRQ
-; stops again.
-UFW_VBL_FLAG          equ $4C6               ; word
 
 ; State in the tail of screen page A: the shifter shows the first 32,000
 ; bytes of each 32 KB page, and the copy writes no more, so the 768
@@ -97,6 +92,10 @@ UFW8_RING_END         equ $00077E40          ; longword: the end of the ring, in
 UFW8_FORMAT           equ $00077E44          ; word: the FRAME_FORMAT of a streamed frame here
 UFW_SYNC_SAVE         equ $00077E46          ; byte: SYNC_MODE as TOS left it (overscan)
 UFW_OVSC_TACNT        equ $00077E47          ; byte: overscan: the count Timer A was started with this frame
+UFW_FREE_TOP          equ $00077E48          ; longword: from main.s (D7): the top of the memory we may use, 0 = work it out
+UFW_SND_W             equ $00077E4C          ; word: FM: where the next sample goes in SND_RING
+UFW_SND_C             equ $00077E4E          ; word: FM: the next sample to take from the RP's FIFO
+UFW_VBL_FLAG          equ $00077E50          ; word: the loops arm it to -1 then `stop`; userfw_vbl clears it, so a wake by any other IRQ stops again
 UFW_SNDCAP            equ $00077F06          ; byte: the machine report (SNDCAP_* bits)
 UFW_SPK_STATE         equ $00077F07          ; byte: TT speaker setting last applied ($00 off, $FF on, $01 none yet)
 UFW_SPK_PORTA         equ $00077F08          ; byte: YM port A as TOS left it (TT: bit 6 put back on exit)
@@ -104,6 +103,7 @@ UFW_LAST_FRAME        equ $00077F10          ; longword: FB_FRAME_COUNTER at the
 UFW_PAL_PENDING       equ $00077F14          ; word: non-zero = userfw_vbl applies UFW_PEND_PAL
 UFW_CPU               equ $00077F16          ; word: the _CPU cookie, 0/10/20/30/40/60
 UFW_OLD_CACR          equ $00077F18          ; longword: a 68020 or later's CACR, at start
+UFW_SAVE              equ $00077F80          ; 32 bytes: the vectors and MFP state TOS had (see UFW_SAVE_SIZE)
 UFW_XPAD_HDR          equ $00077FD0          ; longword: Xpad block base, 0 = no provider
 UFW_XPAD_BUF0         equ $00077FD4          ; longword: address of pad 0 in buffer 0
 UFW_XPAD_BUF1         equ $00077FD8          ; longword: address of pad 0 in buffer 1
@@ -216,6 +216,8 @@ MFP_TBCR              equ $FFFFFA1B
 MFP_TADR              equ $FFFFFA1F
 MFP_TBDR              equ $FFFFFA21
 MFP_TIMERA_BIT        equ 5                  ; IERA/IMRA bit for Timer A
+MFP_SERIAL_A          equ %01011110          ; IERA/IMRA: the USART's four sources and RS-232 RI
+MFP_SERIAL_B          equ %00100110          ; IERB/IMRB: Timer C, RS-232 CTS and DCD
 
 ; IRQ vector slots we take over.
 VEC_HBL               equ $68
@@ -238,6 +240,7 @@ SNDCAP_MODE_SHIFT     equ 3                  ; bits 3-5: the screen now, MODE_* 
 SNDCAP_MODE_MASK      equ $38
 SNDCAP_256            equ 6                  ; bit: 256 colours are possible here
 SNDCAP_OVERSCAN       equ 7                  ; bit: the top border can be opened here
+SNDCAP_DMA            equ 0                  ; bit: DMA sound, which plays the FM
 ROWSACK_WINDOW_BASE   equ $FB8C00            ; + rows of a 6-plane frame copied (CART_ROWS_ACK_WINDOW)
 
 ; Cookie jar (_p_cookies).
@@ -245,6 +248,8 @@ COOKIE_JAR_PTR        equ $000005A0          ; longword: cookie jar base (0 = no
 COOKIE_MCH            equ $5F4D4348          ; '_MCH'; value high word = machine
 COOKIE_CPU            equ $5F435055          ; '_CPU'; 0, 10, 20, 30, 40 or 60
 COOKIE_VDO            equ $5F56444F          ; '_VDO'; value high word = video hardware
+COOKIE_SND            equ $5F534E44          ; '_SND'; bit 1 = 8-bit DMA sound
+SND_DMA8_BIT          equ 1
 MCH_TT                equ 2                  ; _MCH high word of a TT
 VDO_TT                equ 2                  ; _VDO high word of a TT
 VDO_FALCON            equ 3                  ; ... and of a Falcon
@@ -351,19 +356,56 @@ OVSC_RESEED_TURNS     equ 10                 ; dbra turns of high resolution: ~7
 XPAD_HI_WINDOW_BASE   equ $FB8800
 XPAD_LO_WINDOW_BASE   equ $FB8A00
 
-; XPAD_ENABLE=1 compiles the Xpad consumer in. Off by default: it is
-; the newest code on the boot path, it dereferences a pointer handed
-; over by a third party, and until the emulator itself is proven on
-; hardware it is one variable too many. With it off the RP simply never
-; receives a report and falls back to the IKBD joystick, which is the
-; standard's own fallback ladder -- nothing else changes.
+; FM_ENABLE=1 plays the YM2612, which the RP synthesises (md_fm.c), on
+; a machine with DMA sound (the _SND cookie's bit 1: an STE, a Mega
+; STE, a TT, a Falcon). The DMA loops over SND_RING, 8-bit mono at 25
+; kHz, from boot to the exit, its start and end set once; every VBL,
+; snd_refill tops the ring up to SND_LEAD bytes ahead of where the DMA
+; is playing, from the RP's FIFO in the shared region. No interrupt and
+; no timer: overscan keeps Timer A. Set it to 0 to take all of it out,
+; to rule it out on hardware: the RP then never hears a report and
+; the menu has no FM SOUND.
+    ifnd    FM_ENABLE
+FM_ENABLE             equ 1
+    endc
+SND_RING              equ $0006E000          ; 4 KB, 4 KB-aligned, under main.s's desktop stack
+SND_RING_SIZE         equ 4096
+SND_RING_END          equ SND_RING+SND_RING_SIZE
+SND_LEAD              equ 768                ; bytes kept ahead of the DMA: a VBL's ~500 and half again
+AUDIO_FIFO_ADDR       equ $00FA7B00          ; CART_AUDIO_FIFO_OFFSET: under the framebuffer
+AUDIO_FIFO_SIZE       equ 2048               ; CART_AUDIO_FIFO_SIZE
+AUDIO_FIFO_END        equ AUDIO_FIFO_ADDR+AUDIO_FIFO_SIZE
+AUDIO_PROD_ADDR       equ $00FA401C          ; CART_AUDIO_PROD_OFFSET: the RP's next sample, a word
+AUDIOACK_WINDOW_BASE  equ $FB8E00            ; + our next sample / 8, every VBL
+DMA_CTRL              equ $FFFF8901          ; bit 0 play, bit 1 loop
+DMA_START_HI          equ $FFFF8903
+DMA_START_MID         equ $FFFF8905
+DMA_START_LO          equ $FFFF8907
+DMA_COUNT_MID         equ $FFFF890B
+DMA_COUNT_LO          equ $FFFF890D
+DMA_END_HI            equ $FFFF890F
+DMA_END_MID           equ $FFFF8911
+DMA_END_LO            equ $FFFF8913
+DMA_MODE              equ $FFFF8921          ; bit 7 mono, bits 1-0 the rate
+DMA_MODE_MONO_25K     equ $82
+
+; XPAD_ENABLE=1 compiles the Xpad consumer in: the cookie walk at
+; boot, the report every VBL, and keeping a provider running while we
+; own the machine. A provider is an AUTO-folder program, so it is only
+; there when the game is started from the desktop (MEGADRIV.TOS on
+; drive c, main.s's cart_run); started from the cartridge, before the
+; AUTO folder, none is found and nothing of this runs. Set it to 0 to
+; take all of it out, to rule it out on hardware: the RP then never
+; hears a report and falls back to the IKBD joystick, the standard's
+; own fallback ladder.
     ifnd    XPAD_ENABLE
-XPAD_ENABLE           equ 0
+XPAD_ENABLE           equ 1
     endc
 
-; Save area for vectors + MFP regs we restore on exit: the top 32 bytes
-; of the 4 KB copied-code area below ST screen memory (pre_auto in
-; main.s relocates its bootstrap there; the top is free).
+; Save area for vectors + MFP regs we restore on exit, UFW_SAVE, among
+; the rest of our state. (It was the top of main.s's boot code under
+; TOS's screen, which, started from the desktop, is the top of the
+; program's memory, where GEMDOS put its stack.)
 ;   offset  0: $68  HBL vector save (long)
 ;   offset  4: $110 Timer-D vector save (long)
 ;   offset  8: $114 Timer-C vector save (long)
@@ -381,6 +423,10 @@ UFW_SAVE_SIZE         equ 32
 
 userfw:
     ; --- Boot setup (runs once) ---
+
+    ; main.s says how much memory is ours: 0 from the cartridge, the end
+    ; of the program's memory from the desktop.
+    move.l  d7, UFW_FREE_TOP
 
     ; Save the original screen base so we can restore it on exit.
     move.w  #2, -(sp)                ; XBIOS Physbase
@@ -408,6 +454,14 @@ userfw:
     bne.s   .jar_not_vdo
     move.b  5(a0), UFW_VDO           ; low byte of the value's high word
 .jar_not_vdo:
+    ifne    FM_ENABLE
+    cmp.l   #COOKIE_SND, d1
+    bne.s   .jar_not_snd
+    btst    #SND_DMA8_BIT, 7(a0)     ; low byte of the value
+    beq.s   .jar_not_snd
+    bset    #SNDCAP_DMA, d2
+.jar_not_snd:
+    endc
     cmp.l   #COOKIE_MCH, d1
     bne.s   .jar_next
     cmpi.w  #MCH_TT, 4(a0)           ; high word of the _MCH value
@@ -423,6 +477,33 @@ userfw:
 .jar_not_falcon:
     move.b  d2, UFW_SNDCAP
     move.b  #1, UFW_SPK_STATE        ; neither off nor on: the first VBL applies the setting
+
+    ; With DMA sound, the FM's ring: silent, and the DMA looping over it
+    ; from now to the exit. Its next sample is the RP's next, so nothing
+    ; left in the FIFO from before plays.
+    ifne    FM_ENABLE
+    btst    #SNDCAP_DMA, d2
+    beq.s   .no_dma
+    lea     SND_RING, a0
+    move.w  #SND_RING_SIZE/4-1, d0
+.snd_clear:
+    clr.l   (a0)+
+    dbra    d0, .snd_clear
+    clr.w   UFW_SND_W
+    move.w  AUDIO_PROD_ADDR, d0
+    andi.w  #(AUDIO_FIFO_SIZE-1)&-8, d0
+    move.w  d0, UFW_SND_C
+    clr.b   DMA_CTRL.w
+    move.b  #(SND_RING>>16)&$FF, DMA_START_HI.w
+    move.b  #(SND_RING>>8)&$FF, DMA_START_MID.w
+    move.b  #SND_RING&$FF, DMA_START_LO.w
+    move.b  #(SND_RING_END>>16)&$FF, DMA_END_HI.w
+    move.b  #(SND_RING_END>>8)&$FF, DMA_END_MID.w
+    move.b  #SND_RING_END&$FF, DMA_END_LO.w
+    move.b  #DMA_MODE_MONO_25K, DMA_MODE.w
+    move.b  #3, DMA_CTRL.w           ; play, loop
+.no_dma:
+    endc
 
     ; A 68020 or later (a TT, a Falcon): its data cache off before the
     ; loop reads the cartridge, or a read the cache answered would
@@ -456,8 +537,11 @@ userfw:
     clr.b   UFW_CAP8
     clr.b   UFW_MODE
     sf      UFW8_ACTIVE
+    move.l  UFW_FREE_TOP, d3         ; the top of what is free: from the desktop, main.s says
+    bne.s   .free_top
     move.l  UFW_PHYSBASE_SAVE, d3
-    subi.l  #UFW_BOOT_AREA, d3       ; the top of what is free
+    subi.l  #UFW_BOOT_AREA, d3       ; from the cartridge, below main.s's boot code
+.free_top:
     cmpi.b  #VDO_TT, UFW_VDO
     bne.s   .cap_falcon
     cmpi.l  #UFW8_PAGE_A+2*UFW8_SIZE_TT, d3
@@ -615,9 +699,8 @@ userfw:
     lea     userfw_vbl(pc), a0
     move.l  a0, VBL_VECTOR.w
 
-    ; A5 = save area pointer (physbase - 32).
-    movea.l UFW_PHYSBASE_SAVE, a5
-    lea     -UFW_SAVE_SIZE(a5), a5
+    ; A5 = save area pointer.
+    lea     UFW_SAVE, a5
 
     ; Mask all maskable IRQs while we rewrite vectors + MFP state.
     move.w  sr, -(sp)
@@ -682,6 +765,34 @@ userfw:
     bset    #MFP_ACIA_BIT, MFP_IERB.w     ; keyboard/MIDI ACIA IRQ on
     bset    #MFP_ACIA_BIT, MFP_IMRB.w     ; and unmasked
 
+    ; An Xpad provider keeps running: TOS's serial interrupts (COMpad
+    ; reads its adapter through the serial port's input buffer, which
+    ; TOS's receive interrupt fills) and its 200 Hz Timer C, whose
+    ; handler calls etv_timer ($400), where a provider hooks in. Not
+    ; called by hand: a handler there may end with TOS's own, which
+    ; returns into TOS's Timer C handler and rte's off its interrupt
+    ; frame. As TOS had them, through userfw_timer_c (below). Only with
+    ; a provider: otherwise they stay off, as they always were.
+    ifne    XPAD_ENABLE
+    tst.l   UFW_XPAD_HDR
+    beq.s   .no_provider
+    lea     userfw_timer_c(pc), a0
+    move.l  a0, VEC_TIMERC.w
+    move.b  24(a5), d0
+    andi.b  #MFP_SERIAL_A, d0
+    or.b    d0, MFP_IERA.w
+    move.b  26(a5), d0
+    andi.b  #MFP_SERIAL_A, d0
+    or.b    d0, MFP_IMRA.w
+    move.b  25(a5), d0
+    andi.b  #MFP_SERIAL_B, d0
+    or.b    d0, MFP_IERB.w
+    move.b  27(a5), d0
+    andi.b  #MFP_SERIAL_B, d0
+    or.b    d0, MFP_IMRB.w
+.no_provider:
+    endc
+
     move.w  (sp)+, sr
 
     ; --- The IKBD for joystick play: mouse reporting off ($12), joystick
@@ -711,10 +822,10 @@ userfw:
 .vbl_loop:
     tst.b   UFW_MODE
     bne     .loop8
-    move.w  #-1, UFW_VBL_FLAG.w
+    move.w  #-1, UFW_VBL_FLAG
 .wait_vbl:
     stop    #$2300
-    tst.w   UFW_VBL_FLAG.w
+    tst.w   UFW_VBL_FLAG
     bne.s   .wait_vbl
 
     bsr     spk_update
@@ -793,9 +904,9 @@ userfw:
     ; EmuMD's Hatari makes each return into the cartridge on a 68030 a
     ; slow lookup, and a call or two every pass slowed a TT to a few
     ; VBLs a second there.
-    tst.w   UFW_VBL_FLAG.w
+    tst.w   UFW_VBL_FLAG
     bne.s   .loop8
-    move.w  #-1, UFW_VBL_FLAG.w
+    move.w  #-1, UFW_VBL_FLAG
     bsr     spk_update
     bsr     check_mode
     bra     .vbl_loop                     ; back here unless now 16 colours
@@ -949,8 +1060,14 @@ userfw:
     dc.w    $4E7B, $0002             ; movec d0, cacr
 .cache_back_done:
 
-    movea.l UFW_PHYSBASE_SAVE, a5
-    lea     -UFW_SAVE_SIZE(a5), a5
+    lea     UFW_SAVE, a5
+
+    ifne    FM_ENABLE
+    btst    #SNDCAP_DMA, UFW_SNDCAP
+    beq.s   .exit_no_dma
+    clr.b   DMA_CTRL.w               ; the FM's DMA off
+.exit_no_dma:
+    endc
 
     clr.b   MFP_TBCR.w
     clr.b   MFP_TACR.w
@@ -1055,7 +1172,7 @@ userfw_vbl:
     movem.l (sp)+, d0-d2
     move.w  #$2400, sr
 .vbl_ta_done:
-    clr.w   UFW_VBL_FLAG.w
+    clr.w   UFW_VBL_FLAG
     movem.l d0-d3/a0-a2, -(sp)
 
     ; The YM, from the RP's registers 0..10. Nothing else writes it but
@@ -1178,8 +1295,119 @@ userfw_vbl:
 .vbl_pal_done:
     clr.w   UFW_PAL_PENDING
 .vbl_done:
+    ifne    FM_ENABLE
+    btst    #SNDCAP_DMA, UFW_SNDCAP
+    beq.s   .vbl_no_fm
+    bsr     snd_refill
+.vbl_no_fm:
+    endc
     movem.l (sp)+, d0-d3/a0-a2
     rte
+
+    ifne    FM_ENABLE
+; -------------------------------------------------------------------
+; snd_refill -- from userfw_vbl, with DMA sound: tops SND_RING up to
+; SND_LEAD bytes ahead of where the DMA plays, from the RP's FIFO, with
+; silence for what the FIFO is short of (the menu, a slow stretch), and
+; tells the RP how far it has read. Every count and index is a multiple
+; of 8, so each run copies longs, two at a time. Clobbers D0-D3/A0-A2.
+snd_refill:
+    ; Where the DMA is: the counter's middle and low bytes, read until
+    ; the middle one holds still (the ring is 4 KB-aligned).
+.snd_pos:
+    move.b  DMA_COUNT_MID.w, d0
+    move.b  DMA_COUNT_LO.w, d1
+    cmp.b   DMA_COUNT_MID.w, d0
+    bne.s   .snd_pos
+    lsl.w   #8, d0
+    move.b  d1, d0
+    andi.w  #SND_RING_SIZE-1, d0
+    move.w  UFW_SND_W, d1
+    move.w  d1, d2
+    sub.w   d0, d2
+    andi.w  #SND_RING_SIZE-1, d2     ; bytes ahead of the DMA
+    cmpi.w  #SND_LEAD, d2
+    bls.s   .snd_ahead
+    ; More than we ever write ahead: the DMA overtook us. Start again
+    ; from where it is.
+    addq.w  #7, d0
+    andi.w  #(SND_RING_SIZE-1)&-8, d0
+    move.w  d0, d1
+    moveq   #0, d2
+.snd_ahead:
+    move.w  #SND_LEAD, d3
+    sub.w   d2, d3
+    andi.w  #-8, d3                  ; bytes to write
+    beq     .snd_report
+    lea     SND_RING, a1
+    adda.w  d1, a1                   ; where they go
+    add.w   d3, d1
+    andi.w  #SND_RING_SIZE-1, d1
+    move.w  d1, UFW_SND_W
+    ; From the FIFO, as much as it has.
+    move.w  AUDIO_PROD_ADDR, d2
+    move.w  UFW_SND_C, d0
+    sub.w   d0, d2
+    andi.w  #(AUDIO_FIFO_SIZE-1)&-8, d2
+    cmp.w   d3, d2
+    bls.s   .snd_have
+    move.w  d3, d2
+.snd_have:
+    sub.w   d2, d3                   ; the rest is silence
+    lea     AUDIO_FIFO_ADDR, a0
+    adda.w  d0, a0
+    add.w   d2, d0
+    andi.w  #AUDIO_FIFO_SIZE-1, d0
+    move.w  d0, UFW_SND_C
+    ; D2 bytes from A0 to A1, in runs that end where either wraps.
+.snd_run:
+    tst.w   d2
+    beq.s   .snd_silence
+    move.l  #AUDIO_FIFO_END, d0
+    sub.l   a0, d0
+    move.l  #SND_RING_END, d1
+    sub.l   a1, d1
+    cmp.w   d0, d1
+    bhs.s   .snd_run1
+    move.w  d1, d0
+.snd_run1:
+    cmp.w   d2, d0
+    bls.s   .snd_run2
+    move.w  d2, d0
+.snd_run2:
+    sub.w   d0, d2
+    lsr.w   #3, d0
+    subq.w  #1, d0
+.snd_copy:
+    move.l  (a0)+, (a1)+
+    move.l  (a0)+, (a1)+
+    dbra    d0, .snd_copy
+    cmpa.l  #AUDIO_FIFO_END, a0
+    bne.s   .snd_run3
+    lea     AUDIO_FIFO_ADDR, a0
+.snd_run3:
+    cmpa.l  #SND_RING_END, a1
+    bne.s   .snd_run
+    lea     SND_RING, a1
+    bra.s   .snd_run
+.snd_silence:
+    lsr.w   #3, d3
+    bra.s   .snd_zero_next
+.snd_zero:
+    clr.l   (a1)+
+    clr.l   (a1)+
+    cmpa.l  #SND_RING_END, a1
+    bne.s   .snd_zero_next
+    lea     SND_RING, a1
+.snd_zero_next:
+    dbra    d3, .snd_zero
+.snd_report:
+    move.w  UFW_SND_C, d1
+    lsr.w   #3, d1
+    lea     AUDIOACK_WINDOW_BASE, a1
+    tst.b   (a1, d1.w)
+    rts
+    endc
 
 ; -------------------------------------------------------------------
 ; userfw_acia_irq -- keyboard/MIDI ACIA IRQ handler.
@@ -1220,6 +1448,20 @@ userfw_acia_irq:
 ; owns the screen and the IKBD until the exit.
 userfw_dummy_irq:
     rte
+
+; -------------------------------------------------------------------
+; userfw_timer_c -- with an Xpad provider only: TOS's 200 Hz Timer C
+; handler, which calls etv_timer for the provider, at IPL 5 rather than
+; the MFP's 6. It runs for a couple of lines at a time, and at 6 it would
+; hold off overscan's Timer A, which has to land on a line; at 5 the MFP's
+; higher channels (Timer A, the ACIA) are taken inside it. As STDL's
+; top border does. TOS's handler rte's off this frame.
+    ifne    XPAD_ENABLE
+userfw_timer_c:
+    move.w  #$2500, sr
+    move.l  UFW_SAVE+8, -(sp)             ; TOS's Timer C handler
+    rts
+    endc
 
 ; -------------------------------------------------------------------
 ; ovsc_timer_a -- Timer A, in overscan only: opens the top border. The
@@ -1440,10 +1682,10 @@ clear_base_low:
 ; plane and back puts it right, as STDL does on every close. Called at
 ; IPL 3 or below. Clobbers D0/D1.
 shifter_reseed:
-    move.w  #-1, UFW_VBL_FLAG.w
+    move.w  #-1, UFW_VBL_FLAG
 .wait:
     stop    #$2300
-    tst.w   UFW_VBL_FLAG.w
+    tst.w   UFW_VBL_FLAG
     bne.s   .wait
     move.w  sr, -(sp)
     ori.w   #$0700, sr

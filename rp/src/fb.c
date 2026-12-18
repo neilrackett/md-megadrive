@@ -16,6 +16,7 @@
 #include "constants.h"
 #include "debug.h"
 #include "ikbd.h"
+#include "md_fm.h"
 #include "pico/time.h"
 #include "xpadin.h"
 
@@ -85,6 +86,8 @@ static void fb_rom3_dispatch(uint16_t sample) {
     }
   } else if (window == CART_ROWS_ACK_WINDOW) {
     s_rows_taken = (uint8_t)(sample & 0xFFu);
+  } else if (window == CART_AUDIO_ACK_WINDOW) {
+    md_fm_consumed((uint8_t)(sample & 0xFFu));
   } else if (window == FB_CAPS_HIBYTE) {
     s_caps = (uint8_t)(sample & 0xFFu);
     s_vbls++;

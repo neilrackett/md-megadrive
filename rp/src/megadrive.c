@@ -45,6 +45,7 @@
 #include "hardware/sync.h"
 #include "ikbd.h"
 #include "md_draw.h"
+#include "md_fm.h"
 #include "md_sound.h"
 #include "md_video.h"
 #include "pico/stdlib.h"
@@ -180,6 +181,7 @@ static uint32_t s_menu_left_us;
 static const char *s_loading_name; /* the cartridge draw_loading() shows */
 
 static uint32_t s_sound = 1;
+static uint32_t s_fm = 1;  /* the YM2612, where there is DMA sound to play it */
 static uint32_t s_dither = 0;
 static uint32_t s_show_perf;
 static uint32_t s_tt_speaker;
@@ -245,6 +247,9 @@ static bool is_falcon(void) { return (fb_machine_caps() & FB_CAPS_FALCON) != 0; 
 static bool can_256(void) { return (fb_machine_caps() & FB_CAPS_256) != 0; }
 static bool can_overscan(void) {
   return (fb_machine_caps() & FB_CAPS_OVERSCAN) != 0;
+}
+static bool can_fm(void) {
+  return MD_FM && (fb_machine_caps() & FB_CAPS_DMA) != 0;
 }
 
 /* Wait for the framebuffer, pumping the ST's reports meanwhile. Gives up
@@ -339,7 +344,8 @@ static bool flash_cartridge(FIL *f, uint32_t file_size, bool smd) {
 
   /* One erase for the whole image: the SDK promotes 64 KB-aligned runs to
    * block erases, several times faster than sector by sector. Nothing
-   * runs on Core 1, so only interrupts need to be held off. */
+   * runs on Core 1 (load_game() stops the FM there), so only interrupts
+   * need to be held off. */
   uint32_t ints = save_and_disable_interrupts();
   flash_range_erase(base, erase_len);
   restore_interrupts(ints);
@@ -411,6 +417,12 @@ static void draw_loading(const char *name) {
   acquire_blocking();
 }
 
+/* The FM chip's power-on state, for this console. */
+static void reset_fm(void) {
+  if (s_pal) md_fm_reset(MCLOCK_PAL, MCYCLES_PER_FRAME_PAL);
+  else md_fm_reset(MCLOCK_NTSC, MCYCLES_PER_FRAME_NTSC);
+}
+
 /* Start the core on the cartridge now in flash. */
 static void start_cartridge(void) {
   load_cartridge((uintptr_t)&_rom_temp_start);
@@ -423,6 +435,7 @@ static void start_cartridge(void) {
       ? (uint32_t)(((uint64_t)MCYCLES_PER_FRAME_PAL * 1000000u) / MCLOCK_PAL)
       : (uint32_t)(((uint64_t)MCYCLES_PER_FRAME_NTSC * 1000000u) / MCLOCK_NTSC);
   md_sound_set_pal(s_pal);
+  reset_fm();
   md_video_reset();
   frame_counter = 0;
   s_due = time_us_32();
@@ -462,7 +475,10 @@ static void load_game(int index) {
       smd = true;
     f_lseek(&f, 0);
   }
+  /* Core 1 runs the FM, partly from flash: stopped while it is written. */
+  md_fm_stop();
   const bool ok = flash_cartridge(&f, g->size, smd);
+  md_fm_start();
   f_close(&f);
   if (!ok) {
     DPRINTF("Flashing %s failed\n", path);
@@ -484,18 +500,20 @@ static void load_game(int index) {
 
 #define UI_ITEM_TT_SPEAKER 0
 #define UI_ITEM_OVERSCAN 1
-#define UI_ITEM_SOUND 2
-#define UI_ITEM_DITHER 3
-#define UI_ITEM_PERF 4
-#define UI_ITEM_RESET 5
-#define UI_ITEM_ABOUT 6
-#define UI_ITEM_HELP 7
-#define UI_ITEM_EXIT 8
-#define UI_ITEM_COUNT 9
+#define UI_ITEM_FM 2
+#define UI_ITEM_SOUND 3
+#define UI_ITEM_DITHER 4
+#define UI_ITEM_PERF 5
+#define UI_ITEM_RESET 6
+#define UI_ITEM_ABOUT 7
+#define UI_ITEM_HELP 8
+#define UI_ITEM_EXIT 9
+#define UI_ITEM_COUNT 10
 
 /* Not every item is there on every machine: TT SPEAKER only once the m68k
  * has reported a TT, OVERSCAN only on an ST or an STE that can open its
- * top border, and DITHER only in 16 colours: a TT or a Falcon is always
+ * top border, FM SOUND only with DMA sound to play it, and DITHER only in
+ * 16 colours: a TT or a Falcon is always
  * in 256, with nothing to dither. A selection < 0 (-1 being the row next
  * to the cartridges) is the (-sel)th item shown, counting up from
  * UI_ITEM_TT_SPEAKER. */
@@ -503,6 +521,7 @@ static bool ui_shown(int item) {
   switch (item) {
     case UI_ITEM_TT_SPEAKER: return is_tt();
     case UI_ITEM_OVERSCAN: return can_overscan();
+    case UI_ITEM_FM: return can_fm();
     case UI_ITEM_DITHER: return !can_256();
     default: return true;
   }
@@ -527,6 +546,7 @@ static const char *settings_label(int item) {
   switch (item) {
     case UI_ITEM_TT_SPEAKER: return "TT SPEAKER";
     case UI_ITEM_OVERSCAN: return "OVERSCAN";
+    case UI_ITEM_FM: return "FM SOUND";
     case UI_ITEM_SOUND: return "SOUND";
     case UI_ITEM_DITHER: return "DITHER";
     case UI_ITEM_PERF: return "TIMINGS";
@@ -542,6 +562,7 @@ static const char *settings_value(int item) {
   switch (item) {
     case UI_ITEM_TT_SPEAKER: return OnOff[s_tt_speaker ? 1 : 0];
     case UI_ITEM_OVERSCAN: return OnOff[s_overscan ? 1 : 0];
+    case UI_ITEM_FM: return OnOff[s_fm ? 1 : 0];
     case UI_ITEM_SOUND: return OnOff[s_sound ? 1 : 0];
     case UI_ITEM_DITHER: return OnOff[s_dither ? 1 : 0];
     case UI_ITEM_PERF: return OnOff[s_show_perf ? 1 : 0];
@@ -585,6 +606,7 @@ static void ui_adjust(int dir) {
   switch (sel_to_item(s_selected)) {
     case UI_ITEM_TT_SPEAKER: s_tt_speaker = on; break;
     case UI_ITEM_OVERSCAN: s_overscan = on; break;
+    case UI_ITEM_FM: s_fm = on; break;
     case UI_ITEM_SOUND: s_sound = on; break;
     case UI_ITEM_DITHER:
       s_dither = on;
@@ -613,6 +635,7 @@ static void ui_select(void) {
     case UI_ITEM_RESET:
       if (s_loaded) {
         reset_emulation();
+        reset_fm();
         close_menu();
       }
       break;
@@ -882,7 +905,14 @@ static uint8_t pad_state(void) {
   if (joy & 0x80) b |= MD_B;
   if (ikbd_get_left_mouse_button()) b |= MD_C;
   uint16_t xb;
-  if (xpadin_get(&xb)) b |= xpad_to_md(xb);
+  if (xpadin_get(&xb)) {
+    static uint16_t logged;
+    if (xb != logged) {
+      DPRINTF("Xpad pad 0: %04x\n", xb);
+      logged = xb;
+    }
+    b |= xpad_to_md(xb);
+  }
   return b;
 }
 
@@ -1019,6 +1049,7 @@ static void __not_in_flash_func(run_frame)(bool draw) {
   }
 
   ym2612_frame_end(system_clock);
+  md_fm_frame_end(system_clock);
   m68k_end_frame(system_clock);
   frame_counter++;
 }
@@ -1088,6 +1119,7 @@ static void play(void) {
   run_frame(free);
   account(time_us_32() - t0 - (fb_stream_wait_us() - w0), free);
   md_sound_frame(s_sound != 0);
+  md_fm_set_mute(!s_sound || !s_fm);
 
   s_due += s_frame_us;
   /* Far behind (a slow stretch, or the menu): drop the debt rather than
@@ -1139,6 +1171,7 @@ void megadrive_init(void) {
   ikbd_set_esc_auto_exit(false);
   md_video_init();
   md_sound_init();
+  md_fm_init();
   md_video_set_dither(s_dither != 0);
   scan_games();
   s_selected = (s_game_count > 0) ? 0 : -1;

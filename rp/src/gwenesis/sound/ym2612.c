@@ -8,6 +8,8 @@
 
 #include <string.h>
 
+#include "md_fm.h"
+
 /* The timers count FM samples: 144 YM2612 clocks, the YM2612 running at
  * the master clock / 7. Timer A overflows after (1024 - NA) samples,
  * timer B after (256 - NB) * 16. */
@@ -84,6 +86,8 @@ void YM2612Write(unsigned int a, unsigned int v, int target) {
     case 2: y->address = (uint16_t)(v | 0x100); break;
     default: {
       const unsigned int addr = y->address;
+      /* The sound itself is Core 1's (md_fm.c), at this write's time. */
+      md_fm_write(addr, v, target);
       if (addr == 0x27) {
         write_mode(v);
       } else if (addr == 0x28) {

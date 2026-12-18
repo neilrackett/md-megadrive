@@ -73,7 +73,7 @@ void emul_start() {
     extern char __cart_app_free_start__[], __cart_app_free_end__[];
     const char *base = (const char *)&__rom_in_ram_start__;
     if (__cart_app_free_start__ < base + CART_APP_FREE_OFFSET ||
-        __cart_app_free_end__ > base + CART_FRAMEBUFFER_OFFSET) {
+        __cart_app_free_end__ > base + CART_AUDIO_FIFO_OFFSET) {
       panic(".cart_app_free outside the shared-region hole");
     }
   }

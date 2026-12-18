@@ -97,6 +97,16 @@ MONO_UI_BUFFER_SIZE	equ 8000
 USERFW			equ (ROM4_ADDR + $800)				; $FA0800
 
 SCREEN_SIZE			equ (-4096)	; Use the memory before the screen memory to store the copied code
+
+; Started from the desktop (cart_run), userfw runs on a stack of its own
+; just below its first screen page, and the memory from DESK_LOW to
+; DESK_TOP has to be the program's own. Must match userfw.s: the 16-
+; colour pages are $70000 and $78000, its state is in page A's tail, and
+; the FM's DMA ring (SND_RING) is the 4 KB under the stack.
+DESK_LOW			equ $6E000	; the FM's ring, the stack's 4 KB, then the pages
+DESK_STACK			equ $70000	; the stack's top
+DESK_TOP			equ $80000	; the end of page B
+DESK_MARGIN			equ 256		; kept clear under the TPA's end, where GEMDOS started the stack
 PRE_RESET_WAIT		equ $FFFFF
 
 ; If 1, the display will not use the framebuffer and will write directly to the
@@ -292,16 +302,20 @@ check_commands		macro
 
 	org ROM4_ADDR
 
+; One entry carries both jobs: CA_INIT (bit 27) autostarts it at boot,
+; and CA_RUN is what the desktop calls when MEGADRIV.TOS is opened from
+; the cartridge's lower-case "c" drive, which lists every CA_NEXT entry
+; by its CA_NAME. CA_RUN must never be 0: the desktop calls it for any
+; entry the user opens, and 0 is a jsr to address 0.
 	dc.l $abcdef42 					; magic number
 first:
-;	dc.l second
-	dc.l 0
+	dc.l 0							; CA_NEXT: end of chain
 	dc.l $08000000 + pre_auto		; After GEMDOS init (before booting from disks)
-	dc.l 0
+	dc.l cart_run					; CA_RUN: opened from the desktop
 	dc.w GEMDOS_TIME 				;time
 	dc.w GEMDOS_DATE 				;date
 	dc.l end_pre_auto - pre_auto
-	dc.b "TERM",0
+	dc.b "MEGADRIV.TOS",0
     even
 
 pre_auto:
@@ -347,8 +361,17 @@ start_rom_code:
 	set_lowres
 .rez_ok:
 
+; Either Shift held: skip the game and carry on to the desktop, where an
+; Xpad provider in the AUTO folder (COMpad, say) installs itself, and
+; MEGADRIV.TOS on drive c starts the game with it. "Hold", not "press":
+; this is a single look at the keys, now.
+	print msg_shift_hint
+	check_shift_keys
+
 ; Straight into the user firmware: userfw owns the VBL loop, copying
 ; each frame the RP publishes from the cart framebuffer to the screen.
+; D7 = 0: started from the cartridge, userfw works out what is free.
+	moveq #0, d7
 	jmp USERFW
 
 .highres_unsupported:
@@ -386,6 +409,7 @@ boot_gem:
 ; the same way md-drives-emulator's rom_function dispatches into
 ; GEMDRIVE/FLOPPYEMUL/ACSIEMUL/RTCEMUL.
 rom_function:
+    moveq #0, d7
     jmp USERFW
 
 ; Shared functions included at the end of the file
@@ -395,5 +419,247 @@ rom_function:
 
 end_rom_code:
 end_pre_auto:
+	even
+	dc.l 0
+
+; CA_RUN: the desktop calls this when MEGADRIV.TOS is opened. It runs in
+; place, in the cartridge: it is deliberately outside the block pre_auto
+; copies below the screen.
+;
+; Reached from the desktop, after the AUTO folder has run, so an Xpad
+; provider installed there is resident and userfw's cookie walk finds
+; it, which at CA_INIT it never can. TOS starts a cartridge program as
+; a process: (sp) is a return address of 0 and 4(sp) the basepage GEMDOS
+; made for it, whose TPA is the largest free block. userfw takes
+; DESK_LOW..DESK_TOP at fixed addresses (the FM's ring, its stack, its
+; two screen pages, its state in page A's tail), so it starts only if that memory
+; is the program's own, or, on a 512 KB machine, TOS's screen above it.
+; Anything else (a resident program, a RAM disk) and it says so and
+; ends. 256 colours and overscan take more, from $78000 up, and userfw
+; offers them only where that fits below the TPA's end (D7).
+;
+; It runs on a stack of its own: the one it is started on is the top of
+; the TPA, where 256 colours' pages may be. The desktop's resolution,
+; its first 16 colours and the mouse are put back when the game exits,
+; and the program ends as any other does. Every way out ends with
+; Pterm0: a plain rts would return to that address 0.
+cart_run:
+	move.l 4(sp), a4			; our basepage, before Super moves the stack
+
+	clr.l -(sp)
+	move.w #$20, -(sp)			; GEMDOS Super
+	trap #1
+	addq.l #6, sp
+	move.l d0, d5				; the old SSP, for going back
+	move.l sp, d3				; the stack GEMDOS gave us (now the SSP)
+
+	cmp.l #DESK_TOP, phystop.w
+	blo .cart_run_no_ram
+
+	; Is the memory ours? A basepage's p_lowtpa is its own address,
+	; which tells a real one from anything else that might be at 4(sp).
+	move.l a4, d0
+	btst #0, d0
+	bne .cart_run_in_use
+	cmp.l phystop.w, d0
+	bhs .cart_run_in_use
+	cmp.l (a4), d0				; p_lowtpa
+	bne .cart_run_in_use
+	cmp.l #DESK_LOW, d0
+	bhi .cart_run_in_use		; the TPA starts above DESK_LOW
+	move.l 4(a4), d4			; p_hitpa
+	cmp.l #DESK_TOP+DESK_MARGIN, d4
+	bhs.s .cart_run_ours		; the TPA covers all of it
+	get_screen_base				; else the rest must be TOS's screen
+	cmp.l d4, d0
+	bhi .cart_run_in_use		; something lives between the two
+.cart_run_ours:
+
+	; Not on a mono monitor: the game needs a colour one.
+	get_rez_checked
+	cmp.w #2, d0
+	beq .cart_run_high
+	cmp.w #6, d0				; TT high
+	beq .cart_run_high
+
+	; A stack of our own, then what the desktop had, to put back.
+	movea.l #DESK_STACK, sp
+	move.l d3, -(sp)			; GEMDOS's stack
+	move.l d5, -(sp)			; the old SSP
+	move.l d4, -(sp)			; p_hitpa
+	get_rez
+	move.w d0, -(sp)			; the desktop's Getrez
+	moveq #-1, d0
+	bsr cart_run_vdo
+	cmp.w #3, d6
+	bne.s .cart_run_no_vmode
+	move.w #-1, -(sp)
+	move.w #88, -(sp)			; XBIOS VsetMode(-1): a Falcon's mode
+	trap #14
+	addq.l #4, sp
+	ext.l d0
+.cart_run_no_vmode:
+	move.w d0, -(sp)			; the Falcon's mode, or -1
+	; Its first 16 colours: the ST's registers, and a TT's or a
+	; Falcon's own, which 256 colours write over.
+	lea -96(sp), sp
+	lea $FFFF8240.w, a0
+	movea.l sp, a1
+	moveq #7, d0
+.cart_run_save_st:
+	move.l (a0)+, (a1)+
+	dbra d0, .cart_run_save_st
+	bsr cart_run_vdo
+	cmp.w #2, d6
+	bne.s .cart_run_save_falcon
+	lea $FFFF8400.w, a0			; TT: 16 words
+	moveq #7, d0
+	bra.s .cart_run_save_more
+.cart_run_save_falcon:
+	cmp.w #3, d6
+	bne.s .cart_run_saved
+	lea $FFFF9800.w, a0			; Falcon: 16 longs
+	moveq #15, d0
+.cart_run_save_more:
+	move.l (a0)+, (a1)+
+	dbra d0, .cart_run_save_more
+.cart_run_saved:
+
+	; Low res, as the cartridge start leaves it.
+	get_rez_checked
+	tst.w d0
+	beq.s .cart_run_low
+	set_lowres
+.cart_run_low:
+
+	; The game. D7 = the top of the memory userfw may use; it returns
+	; when the menu's EXIT TO GEM is chosen, with the machine as TOS had
+	; it but for the screen's resolution and colours.
+	move.l 96+4(sp), d7			; p_hitpa
+	subi.l #DESK_MARGIN, d7
+	jsr USERFW
+
+	; The desktop's resolution: a Falcon's through VsetMode, an ST's or
+	; a TT's through Setscreen.
+	move.w 96(sp), d0			; the Falcon's mode
+	cmp.w #-1, d0
+	beq.s .cart_run_rez
+	move.w d0, -(sp)
+	move.w #88, -(sp)			; XBIOS VsetMode
+	trap #14
+	addq.l #4, sp
+	bra.s .cart_run_rez_back
+.cart_run_rez:
+	move.w 96+2(sp), d0			; Getrez
+	beq.s .cart_run_rez_back
+	move.w d0, -(sp)
+	move.l #-1, -(sp)
+	move.l #-1, -(sp)
+	move.w #5, -(sp)			; XBIOS Setscreen
+	trap #14
+	lea 12(sp), sp
+.cart_run_rez_back:
+
+	; Its colours.
+	movea.l sp, a0
+	lea $FFFF8240.w, a1
+	moveq #7, d0
+.cart_run_put_st:
+	move.l (a0)+, (a1)+
+	dbra d0, .cart_run_put_st
+	bsr cart_run_vdo
+	cmp.w #2, d6
+	bne.s .cart_run_put_falcon
+	lea $FFFF8400.w, a1
+	moveq #7, d0
+	bra.s .cart_run_put_more
+.cart_run_put_falcon:
+	cmp.w #3, d6
+	bne.s .cart_run_put_done
+	lea $FFFF9800.w, a1
+	moveq #15, d0
+.cart_run_put_more:
+	move.l (a0)+, (a1)+
+	dbra d0, .cart_run_put_more
+.cart_run_put_done:
+
+	; The mouse: userfw switched it off for the joystick.
+	pea cart_run_mouse_on(pc)
+	move.w #0, -(sp)			; one byte
+	move.w #25, -(sp)			; XBIOS Ikbdws
+	trap #14
+	addq.l #8, sp
+
+	lea 96+2+2+4(sp), sp		; the colours, the modes and p_hitpa
+	move.l (sp)+, d5			; the old SSP
+	move.l (sp)+, sp			; GEMDOS's stack
+	move.l d5, -(sp)
+	move.w #$20, -(sp)			; GEMDOS Super, back to user mode
+	trap #1
+	addq.l #6, sp
+	Pterm0
+
+.cart_run_no_ram:
+	print msg_no_ram
+	bra.s .cart_run_return
+
+.cart_run_high:
+	print msg_high_res
+	bra.s .cart_run_return
+
+.cart_run_in_use:
+	print msg_in_use
+
+	; The desktop clears the screen for a .TOS program and redraws as
+	; soon as it ends, so wait for the message to be read.
+.cart_run_return:
+	print msg_press_key
+	gemdos Cnecin,2
+	move.l d5, -(sp)
+	move.w #$20, -(sp)			; GEMDOS Super, back to user mode
+	trap #1
+	addq.l #6, sp
+	Pterm0
+
+; D6.w = the _VDO cookie's machine (0 an ST, 1 an STE, 2 a TT, 3 a
+; Falcon); 0 with no cookie jar. Keeps every other register.
+cart_run_vdo:
+	move.l a0, -(sp)
+	moveq #0, d6
+	move.l $5a0.w, a0			; _p_cookies
+	cmpa.w #0, a0
+	beq.s .vdo_done
+.vdo_find:
+	tst.l (a0)
+	beq.s .vdo_done
+	cmp.l #'_VDO', (a0)
+	beq.s .vdo_found
+	addq.l #8, a0
+	bra.s .vdo_find
+.vdo_found:
+	move.w 4(a0), d6
+.vdo_done:
+	movea.l (sp)+, a0
+	rts
+
+cart_run_mouse_on:
+	dc.b $08, 0					; IKBD: relative mouse reporting
+	even
+
+msg_shift_hint:
+	dc.b "MD/MegaDrive: hold Shift for the desktop",$d,$a,0
+	even
+msg_no_ram:
+	dc.b $d,$a,"MD/MegaDrive needs 512 KB of RAM.",$d,$a,0
+	even
+msg_in_use:
+	dc.b $d,$a,"MD/MegaDrive: the memory it needs is in use.",$d,$a
+	dc.b "Reset to start it from the cartridge.",$d,$a,0
+	even
+msg_high_res:
+	dc.b $d,$a,"MD/MegaDrive needs a colour monitor.",$d,$a,0
+	even
+msg_press_key:
+	dc.b "Press any key",$d,$a,0
 	even
 	dc.l 0

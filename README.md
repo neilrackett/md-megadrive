@@ -12,7 +12,7 @@ The whole console runs on the SidecarT, while your ST shows the picture, plays t
 
 An ST shows 16 colours at once where the Mega Drive shows up to 61, so MD/MegaDrive picks the best 16 for every frame, giving the characters first call so Sonic keeps his blue. A TT or a Falcon has colours to spare, so there games look exactly as they would on the real console. Most games are a little taller than the ST's screen, so a few lines are trimmed from the top and bottom, unless you have a TT, a Falcon on a VGA monitor, or an ST or STE with 1 MB and the **Overscan** setting turned on.
 
-Sound effects and some of the music play on your ST's own sound chip. The Mega Drive's FM chip, which plays most of its music, isn't emulated, so a lot of the music is missing.
+Sound effects and some of the music play on your ST's own sound chip. The Mega Drive's FM chip, which plays most of its music, is emulated on the SidecarT too, and played through the DMA sound of an STE, MegaSTE, TT or Falcon. A plain ST or MegaST has no DMA sound, so there the FM music is missing.
 
 Any cartridge image in `.bin`, `.md`, `.gen` or `.smd` format can be played, just drop them into the `/megadrive` folder of your SD card and they'll appear on the menu. They need to be 640 KB (5 Mbit) or smaller, which covers the original Sonic the Hedgehog and plenty of the early titles, but not 1 MB games like Sonic 2. No BIOS ROM is needed. You'll need to dump commercial titles from your own cartridges.
 
@@ -38,6 +38,7 @@ The Mega Drive pad is four directions plus **A**, **B**, **C** and **Start**. Th
 The menu opens over the game, which pauses until you close it. The settings sit above the cartridge list:
 
 - **Sound** turns the sound on or off.
+- **FM sound** (STE, MegaSTE, TT and Falcon, on by default) turns the FM chip's music on or off, leaving the rest.
 - **Dither** (ST and STE only, off by default) mixes two colours in a fine pattern where neither is a close match. It can look closer from a distance, but small sprites come out speckled.
 - **Timings** shows how fast the emulator is running in the top-left corner.
 - **Reset game** presses the console's reset button.
@@ -52,6 +53,12 @@ On a TT, **TT speaker** turns the TT's internal speaker on or off (off by defaul
 A game that runs on a European Mega Drive plays at 50 Hz, the same rate as your ST's screen; one made only for American or Japanese consoles plays at 60 Hz, at the speed it was written for.
 
 Loading a cartridge writes it into the SidecarT's flash, so it takes a few seconds; the screen holds on `LOADING` until it's done.
+
+### Starting it from the desktop
+
+MD/MegaDrive starts by itself when your ST boots. Hold either **Shift** key while your ST powers on to boot to the desktop instead; MD/MegaDrive says so on the boot screen.
+
+From the desktop you can start it by opening the cartridge icon (the lower-case `c` drive) and running **MEGADRIV.TOS**. Started that way it runs after your AUTO folder, so an [Xpad](https://github.com/neilrackett/atarist-xpad) gamepad driver such as COMpad is there for it, and the gamepad plays the game: West or the left shoulder is A, South or North is B, East or the right shoulder is C, Start is Start, and Select is the menu. **Exit to GEM** brings you back to the desktop. It needs 512 KB, and the memory from `$6E000` to `$80000` free, which it is unless something resident (a RAM disk, say) has taken it.
 
 ## Speed
 
@@ -80,19 +87,24 @@ The RP2040 runs the whole Mega Drive on Core 0, at 400 MHz, a line at a time, as
 
 In 256 colours each colour the console uses gets a pen of its own, 64 at most, which takes six bitplanes rather than the screen's eight, so that's all that crosses the cartridge bus. A 224-line frame of those is bigger than the framebuffer, so the framebuffer becomes a ring of lines: the SidecarT writes each line as the VDP draws it, the TT or Falcon copies lines out as soon as they arrive, and tells the SidecarT which it's taken so their places can be used again. An overscan frame, 224 lines of 16 colours, goes the same way.
 
+The FM chip is synthesised on the RP2040's second core. The emulator logs each write to the chip with the moment in the frame it happened, so the second core can play every change, sampled drums included, when the game made it. The samples go into a buffer on the cartridge, and every screen refresh the ST tops up a ring that its DMA sound plays round and round, keeping just ahead of it. No timer or interrupt is involved, so it doesn't get in the way of overscan.
+
 Overscan opens the top border the way demos do: the ST's video chip decides where the picture starts by checking the screen's refresh rate early in the frame, and a 60 Hz screen starts 29 lines sooner than a 50 Hz one. So each frame a timer, started at the VBL, switches the screen to 60 Hz just before that check and back to 50 Hz as soon as the first line has gone, giving 228 lines in a 50 Hz frame. Nothing is timed by counting CPU cycles, so it works the same at any CPU speed, and a frame the timer is too late for is simply shown with its top border.
 
 ```
 IKBD keys + joystick       ──$FB82xx──►  demux → Mega Drive pad
 Frame copied, page flipped ──$FB84xx──►  the next frame may be drawn
-Machine report, VBL        ──$FB86xx──►  TT? Falcon? which screen?
+Machine report, VBL        ──$FB86xx──►  TT? Falcon? DMA sound? which screen?
+Xpad gamepad, VBL          ──$FB88xx──►  Mega Drive pad
 Lines copied (in a ring)   ──$FB8Cxx──►  their places in the ring are free
+FM samples taken, VBL      ──$FB8Exx──►  room for more
 Screen: copy + page flip   ◄──$FA8300──  VDP lines → 16 colours + c2p
                                          (or 64 pens in six planes)
 Palette: 16 shifter words  ◄──$FA4040──  chosen for each frame
          or 64 TT/Falcon   ◄──$FA4300──  one for each colour used
 Menu settings              ◄──$FA4010──  speaker, colours, overscan
 Sound: YM2149 registers    ◄──$FA4100──  PSG, rescaled for the YM
+       DMA sound, 25 kHz   ◄──$FA7B00──  FM, synthesised on Core 1
 ```
 
 MD/MegaDrive runs almost entirely on the SidecarT, with the ST providing the screen, keyboard and sound.

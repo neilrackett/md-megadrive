@@ -7,9 +7,10 @@
  * Upstream pico-megadrive never ran the FM synthesis (its ym2612_run
  * was commented out), so the chip only ever answered status reads. This
  * keeps that, adds the two timers so a sound driver that waits on them
- * sees them overflow, and keeps the register file and key state for the
- * front-end's FM approximation (md_sound.c). The entry points keep
- * Gwenesis's names so the bus and Z80 glue are unchanged.
+ * sees them overflow, and keeps the register file and key state. Each
+ * data write is also handed, with its time, to md_fm.c, which synthesises
+ * the sound on Core 1 (ym2612_fm.c). The entry points keep Gwenesis's
+ * names so the bus and Z80 glue are unchanged.
  */
 #ifndef _H_YM2612_
 #define _H_YM2612_

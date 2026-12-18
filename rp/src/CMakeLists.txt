@@ -126,6 +126,7 @@ set(GWENESIS_SOURCES
         gwenesis/io/gwenesis_io.c
         gwenesis/sound/gwenesis_sn76489.c
         gwenesis/sound/ym2612.c
+        gwenesis/sound/ym2612_fm.c
         gwenesis/sound/z80inst.c
         gwenesis/vdp/gwenesis_vdp_gfx.c
         gwenesis/vdp/gwenesis_vdp_mem.c)
@@ -152,6 +153,7 @@ target_sources(${PROJECT_NAME} PRIVATE
         hw_config.c
         md_c2p_asm.S
         md_draw.c
+        md_fm.c
         md_sound.c
         md_video.c
         megadrive.c
@@ -183,7 +185,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     hardware_flash           # Flash memory access
     no-OS-FatFS-SD-SDIO-SPI-RPi-Pico                # FATFS library
     pico_stdlib              # Core functionality
-    pico_multicore           # select.c's optional Core 1 SELECT watcher
+    pico_multicore           # Core 1: the FM synthesis (md_fm.c)
     settings                 # Custom settings library
 )
 

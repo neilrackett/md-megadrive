@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+The FM chip, and Xpad gamepads.
+
+- The Mega Drive's FM chip is emulated: the RP2040's second core
+  synthesises it, sampled drums and voices included, and an STE, MegaSTE,
+  TT or Falcon plays it through its DMA sound, alongside the PSG on the
+  YM. The new **FM sound** setting turns it off. A plain ST, with no DMA
+  sound, keeps the PSG alone. No timer is used, so it works with overscan.
+- MD/MegaDrive can be started from the desktop: **MEGADRIV.TOS** on the
+  cartridge drive (`c`). Hold Shift at power-on to get to the desktop.
+  Started that way it runs after the AUTO folder, so an Xpad gamepad
+  driver such as COMpad is loaded, and its gamepad plays the game. The
+  driver keeps the ST's serial port and 200 Hz timer while the game runs.
+  **Exit to GEM** returns to the desktop.
+- **Exit to GEM** from 256 colours no longer leaves TOS's disk buffer
+  pointer broken, which could crash a TT or Falcon at its next disk read.
+
 ## v0.9.0-beta.2 (2026-12-18)
 
 Fixes from the first tries on real hardware.

@@ -37,15 +37,16 @@ MEMORY
     RAM(rwx) : ORIGIN =  0x20000000, LENGTH = 192k  /* Reclaim the upper 64KB as general RAM */
     ROM_IN_RAM (rwx) : ORIGIN = 0x20030000, LENGTH = 64K
     /* The shared cartridge region has a hole between CART_APP_FREE_OFFSET
-       ($4500) and CART_FRAMEBUFFER_OFFSET ($8300) -- 15,872 bytes of
-       ordinary SRAM that neither the ST nor the framebuffer path ever
-       reads (this region starts 768 B in, on an alignment boundary
-       generous enough for the DMA ring placed first in the section).
+       ($4500) and CART_AUDIO_FIFO_OFFSET ($7B00, the FM sound's FIFO under
+       the framebuffer) -- 13,824 bytes of ordinary SRAM that neither the
+       ST nor the framebuffer path ever reads (this region starts 768 B in,
+       on an alignment boundary generous enough for the DMA ring placed
+       first in the section).
        App buffers that don't have to live in main RAM are parked here so
        RAM can hold the emulated Mega Drive's RAM and VRAM. Deliberately overlaps
        ROM_IN_RAM, whose section is empty; keep both offsets in sync with
        rp/src/include/cart_shared.h. */
-    CART_APP_FREE (rw) : ORIGIN = 0x20034800, LENGTH = 0x3B00
+    CART_APP_FREE (rw) : ORIGIN = 0x20034800, LENGTH = 0x3300
     SCRATCH_X(rwx) : ORIGIN = 0x20040000, LENGTH = 4k
     SCRATCH_Y(rwx) : ORIGIN = 0x20041000, LENGTH = 4k
     BOOSTER_APP_FLASH(r) : ORIGIN = 0x10120000, LENGTH = 768K /* Size of the flash for the booster app */ 

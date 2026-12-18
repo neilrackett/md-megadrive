@@ -299,6 +299,22 @@
  * CART_CMD_SENTINEL_OFFSET; non-zero values steer it out of the
  * userfw loop or the bootstrap dispatcher. Must match the m68k-side
  * equs in target/atarist/src/main.s. */
+/* ---------------------------------------------------------------------
+ * FM sound (md_fm.c): a FIFO of signed 8-bit samples at 25,033 Hz, which
+ * the m68k copies every VBL into the ring its DMA sound loops over. It
+ * takes the top 2 KB of the APP_FREE hole, under the framebuffer (the
+ * CART_APP_FREE linker region stops short of it). The RP writes the
+ * index of the next sample it will write to CART_AUDIO_PROD_OFFSET
+ * (SHARED_VARIABLES slot 3, $FA401C, a word); the m68k reports the index
+ * of the next it will read, / 8, with a read at CART_AUDIO_ACK_WINDOW +
+ * that. Sample k is byte k on the m68k side, byte k ^ 1 on the RP's.
+ * Mirrored as AUDIO_FIFO_ADDR, AUDIO_FIFO_SIZE, AUDIO_PROD_ADDR and
+ * AUDIOACK_WINDOW_BASE in userfw.s. */
+#define CART_AUDIO_FIFO_SIZE          2048u
+#define CART_AUDIO_FIFO_OFFSET        (CART_FRAMEBUFFER_OFFSET - CART_AUDIO_FIFO_SIZE) /* $7B00 */
+#define CART_AUDIO_PROD_OFFSET        (CART_SHARED_VARIABLES_OFFSET + 12) /* $401C */
+#define CART_AUDIO_ACK_WINDOW         0x8E00u /* $FB8E00, low 16 bits */
+
 #define CART_CMD_NOP        0u
 #define CART_CMD_RESET      1u
 #define CART_CMD_BOOT_GEM   2u
