@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.9.0-beta.2 (2026-12-18)
+
+Fixes from the first tries on real hardware.
+
+- Cartridges now run on real hardware: the console's RAM, video RAM and
+  sprite cache could be placed at odd addresses, which the RP2040 can't
+  read a word from, so the SidecarT stopped as soon as a game started and
+  the ST stayed on `LOADING`. EmuMD never showed it, as a computer's
+  processor doesn't mind.
+- **OVERSCAN** works on a real MegaSTE: switching it on left the screen
+  black. The top border is now opened as STDL does it: a VBL that comes
+  late starts the timer sooner, the timers are set with interrupts off,
+  and closing the border resets the Shifter's plane phase.
+- A friendlier README, and a new hero image.
+
 ## v0.9.0-beta.1 (2026-12-14)
 
 256 colours on a TT or a Falcon, the Falcon supported, and overscan on an
