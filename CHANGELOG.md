@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.9.0-beta.3 (2026-12-19)
 
 The FM chip, and Xpad gamepads.
 
